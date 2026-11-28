@@ -338,3 +338,4 @@ button.list-row:hover .name { text-decoration: underline; text-underline-offset:
 @media (min-width: 1280px) {
   .page, .topbar { padding-left: 40px; padding-right: 40px; }
 }
+.auth-title.gap-b { margin-bottom: 18px; }

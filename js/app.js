@@ -143,8 +143,7 @@
       <p class="intro-sub">센터는 드린 약을 한 번에 기록하고<br>보호자는 집에서 바로 확인해요.</p>
     </aside><div class="auth">
       <div class="logo">${I.pill}</div>
-      <h1 class="auth-title">복약메이트</h1>
-      <p class="auth-sub">주야간보호센터 복약 관리 · 보호자 공유</p>
+      <h1 class="auth-title gap-b">복약메이트</h1>
       <div class="seg role-seg">
         <button class="${center ? 'on' : ''}" data-action="auth-role" data-role="center">${I.people}<span>센터 직원</span></button>
         <button class="${!center ? 'on' : ''}" data-action="auth-role" data-role="guardian">${I.user}<span>보호자</span></button>
