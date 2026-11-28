@@ -72,6 +72,7 @@
       if (db) return db;
       try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
       if (!db || !db.profiles) { db = seed(); save(); }
+      db.staff_invites ||= []; db.activation_codes ||= seed().activation_codes;
       return db;
     };
     const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
@@ -92,6 +93,7 @@
       meds: (r) => r.center_id === myCenter() || myElder(r.elder_id),
       dose_logs: (r) => r.center_id === myCenter() || myElder(r.elder_id),
       requests: (r) => r.center_id === myCenter() || r.guardian_id === session(),
+      staff_invites: (r) => r.center_id === myCenter() && me()?.is_admin,
     };
     const canWrite = {
       elders: (r) => r.center_id === myCenter(),
@@ -101,6 +103,7 @@
       profiles: (r) => r.id === session(),
       centers: (r) => r.id === myCenter() && me()?.is_admin,
       guardian_links: (r) => r.guardian_id === session() || elderCenter(r.elder_id) === myCenter(),
+      staff_invites: (r) => r.center_id === myCenter() && me()?.is_admin && !r.used_at,
     };
     const nowIso = () => new Date().toISOString();
     const pub = (p) => { const { password, ...rest } = p; return rest; };
@@ -175,13 +178,24 @@
         const m = me(); load();
         if (name === 'create_center') {
           if (m.role !== 'center' || m.center_id) err('센터 직원 계정만 센터를 만들 수 있어요');
-          const c = { id: uid(), name: a.p_name.trim(), code: genCode(6), created_at: nowIso() };
+          if (!/^\d{11}$/.test(a.p_org_no || '')) err('장기요양기관 기호는 숫자 11자리예요');
+          const k = db.activation_codes.find((x) => x.code === (a.p_key || '').trim().toUpperCase() && !x.used_by);
+          if (!k) err('가입 승인 코드를 다시 확인해주세요 (계약한 센터에만 발급돼요)');
+          const c = { id: uid(), name: a.p_name.trim(), org_no: a.p_org_no, code: genCode(6), created_at: nowIso() };
           db.centers.push(c); Object.assign(m, { center_id: c.id, approved: true, is_admin: true });
+          k.used_by = c.id; k.used_at = nowIso();
         } else if (name === 'join_center') {
           if (m.role !== 'center' || m.center_id) err('센터 직원 계정만 참여할 수 있어요');
-          const c = db.centers.find((x) => x.code === a.p_code.trim().toUpperCase());
-          if (!c) err('센터 코드를 다시 확인해주세요');
-          Object.assign(m, { center_id: c.id, approved: false, is_admin: false });
+          const code = a.p_code.trim().toUpperCase();
+          const inv = db.staff_invites.find((x) => x.code === code && !x.used_at);
+          if (inv) {
+            Object.assign(m, { center_id: inv.center_id, approved: true, is_admin: false });
+            Object.assign(inv, { used_by: m.id, used_by_name: m.name, used_at: nowIso() });
+          } else {
+            const c = db.centers.find((x) => x.code === code);
+            if (!c) err('코드를 다시 확인해주세요');
+            Object.assign(m, { center_id: c.id, approved: false, is_admin: false });
+          }
         } else if (name === 'cancel_join') {
           if (!m.approved) m.center_id = null;
         } else if (name === 'approve_staff') {
@@ -195,6 +209,9 @@
           const ex = db.guardian_links.find((l) => l.guardian_id === m.id && l.elder_id === e.id);
           if (ex) ex.relation = a.p_relation || '';
           else db.guardian_links.push({ guardian_id: m.id, elder_id: e.id, guardian_name: m.name, relation: (a.p_relation || '').slice(0, 10), created_at: nowIso() });
+        } else if (name === 'new_staff_invite') {
+          if (!(m.is_admin && m.approved)) err('관리자만 할 수 있어요');
+          db.staff_invites.push({ code: genCode(8), center_id: m.center_id, created_by_name: m.name, used_by: null, used_by_name: '', used_at: null, created_at: nowIso() });
         } else if (name === 'new_invite_code') {
           const e = db.elders.find((x) => x.id === a.p_elder && x.center_id === myCenter());
           if (!e) err('권한이 없어요');
@@ -253,7 +270,9 @@
     }
     const R = [{ id: uid(), center_id: C, elder_id: E[0].id, guardian_id: fam.id, guardian_name: fam.name, kind: 'change', content: '어제 병원에서 혈압약 용량이 바뀌었어요. 새 약봉투는 다음 주 월요일부터 가방에 넣어 보낼게요.', status: 'pending', reply: '', handled_by_name: '', handled_at: null, created_at: new Date(Date.now() - 3 * 3600e3).toISOString() }];
     return {
-      centers: [{ id: C, name: '햇살 주야간보호센터', code: 'HAES24', created_at: start.toISOString() }],
+      centers: [{ id: C, name: '햇살 주야간보호센터', org_no: '11111000001', code: 'HAES24', created_at: start.toISOString() }],
+      activation_codes: ['BOKYAK-DEMO-01', 'BOKYAK-DEMO-02', 'BOKYAK-DEMO-03', 'BOKYAK-DEMO-04', 'BOKYAK-DEMO-05'].map((code) => ({ code, used_by: null, used_at: null })),
+      staff_invites: [],
       profiles: [staff, staff2, fam],
       elders: E,
       guardian_links: [{ guardian_id: fam.id, elder_id: E[0].id, guardian_name: fam.name, relation: '딸', created_at: start.toISOString() }],
@@ -280,15 +299,18 @@
     },
     // 로그인한 사람이 볼 수 있는 것 전부 (기록은 따로)
     loadAll: wrap(async () => {
-      const [centers, profiles, elders, links, meds, requests] = await Promise.all([
+      const [centers, profiles, elders, links, meds, requests, invites] = await Promise.all([
         db.select('centers'), db.select('profiles'), db.select('elders', { order: 'name' }),
         db.select('guardian_links'), db.select('meds', { order: 'time' }), db.select('requests', { order: 'created_at', desc: true }),
+        db.select('staff_invites'),
       ]);
-      return { centers, profiles, elders, links, meds, requests };
+      return { centers, profiles, elders, links, meds, requests, invites };
     }),
     loadLogs: wrap((from, to) => db.select('dose_logs', { gte: { date: from }, lte: { date: to } })),
 
-    createCenter: wrap((name) => db.rpc('create_center', { p_name: name })),
+    createCenter: wrap((name, orgNo, key) => db.rpc('create_center', { p_name: name, p_org_no: orgNo, p_key: key })),
+    newStaffInvite: wrap(() => db.rpc('new_staff_invite', {})),
+    deleteInvite: wrap((code) => db.remove('staff_invites', { code })),
     joinCenter: wrap((code) => db.rpc('join_center', { p_code: code })),
     cancelJoin: wrap(() => db.rpc('cancel_join', {})),
     approveStaff: wrap((id, ok) => db.rpc('approve_staff', { p_id: id, p_ok: ok })),

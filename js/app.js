@@ -188,12 +188,16 @@
       <form class="card w340" data-form="create-center">
         <div class="label">새 센터 등록 (관리자)</div>
         <input name="name" placeholder="센터 이름 (예: 햇살 주야간보호센터)" maxlength="40" required>
+        <input name="org_no" placeholder="장기요양기관 기호 11자리" inputmode="numeric" maxlength="11" pattern="[0-9]{11}" title="숫자 11자리" required>
+        <input name="key" placeholder="가입 승인 코드" autocapitalize="characters" maxlength="20" required>
+        <p class="hint">가입 승인 코드는 복약메이트와 계약한 센터에 발급돼요</p>
         <button class="btn primary full">등록하기</button>
       </form>
       <form class="card w340" data-form="join-center">
-        <div class="label">센터 코드로 참여 (직원)</div>
-        <input name="code" placeholder="관리자에게 받은 6자리 코드" maxlength="6" autocapitalize="characters" required>
-        <button class="btn ghost full">참여 요청</button>
+        <div class="label">기존 센터에 참여 (직원)</div>
+        <input name="code" placeholder="직원 초대 코드 8자리 또는 센터 코드 6자리" maxlength="8" autocapitalize="characters" required>
+        <p class="hint">초대 코드는 바로 들어가고, 센터 코드는 관리자 승인 후 들어가요</p>
+        <button class="btn ghost full">참여하기</button>
       </form>
       <button class="link" data-action="logout">로그아웃</button>
     </div>`;
@@ -317,7 +321,7 @@
         ${e.active && due.length ? `<span class="cnt ${done === due.length ? 'ok-t' : ''}">오늘 ${done}/${due.length}</span>` : ''}
       </button>`;
     };
-    return `${topbar('어르신', { right: `<button class="icon-btn" data-action="elder-form" aria-label="어르신 추가">${I.plus}</button>` })}
+    return `${topbar('어르신', { right: `<button class="btn sm ghost" data-action="bulk-form">엑셀 등록</button><button class="icon-btn" data-action="elder-form" aria-label="어르신 추가">${I.plus}</button>` })}
     <main class="page">
       <input class="search" id="search" placeholder="이름 검색" value="${esc(st.search)}" data-input="search">
       <div class="card list">${list.filter((e) => e.active).map(row).join('') || '<div class="empty">+ 버튼으로 어르신을 추가해주세요</div>'}</div>
@@ -359,6 +363,7 @@
         <div class="code-box"><div><div class="label">연결 코드 (보호자에게 알려주세요)</div><div class="code">${esc(e.invite_code)}</div></div>
           <div class="col"><button class="btn sm ghost" data-action="copy" data-text="${esc(e.invite_code)}">복사</button>
           <button class="btn sm ghost" data-action="new-code" data-id="${id}">새 코드</button></div></div>
+        <button class="btn outline full" data-action="copy-guide" data-id="${id}">보호자 안내 문구 복사 (카톡·문자용)</button>
         <div class="list">${links.map((l) => `<div class="list-row">${av(l.guardian_name)}<div class="grow"><div class="name">${esc(l.guardian_name)}</div><div class="sub">${esc(l.relation || '보호자')}</div></div>
           <button class="btn sm danger-ghost" data-action="unlink" data-g="${l.guardian_id}" data-e="${id}">연결 해제</button></div>`).join('') || '<div class="empty small">아직 연결된 보호자가 없어요</div>'}</div>
       </div>
@@ -462,14 +467,21 @@
   function centerSettings() {
     const c = myCenter(), admin = st.me.is_admin;
     const staff = D().profiles.filter((p) => p.role === 'center');
+    const invites = [...(D().invites || [])].sort((a, b) => (a.used_at ? 1 : 0) - (b.used_at ? 1 : 0) || b.created_at.localeCompare(a.created_at));
     return `${topbar('설정')}
     <main class="page">
       <div class="card">
         <div class="label">센터</div>
         ${admin ? `<form class="row gap" data-form="center-name"><input name="name" value="${esc(c?.name)}" maxlength="40" required><button class="btn sm ghost">저장</button></form>` : `<div class="name">${esc(c?.name)}</div>`}
-        <div class="code-box top"><div><div class="label">직원 참여 코드</div><div class="code">${esc(c?.code)}</div></div>
+        <div class="sub pad-t">장기요양기관 기호 ${esc(c?.org_no || '-')}</div>
+        <div class="code-box top"><div><div class="label">센터 코드 (참여 요청 → 관리자 승인)</div><div class="code">${esc(c?.code)}</div></div>
         <button class="btn sm ghost" data-action="copy" data-text="${esc(c?.code)}">복사</button></div>
       </div>
+      ${admin ? `<div class="section-head"><h3>직원 초대 코드</h3><button class="btn sm primary" data-action="new-invite">+ 초대 코드 만들기</button></div>
+      <div class="card list">${invites.map((v) => `<div class="list-row">
+        <div class="grow"><div class="code sm">${esc(v.code)}</div><div class="sub">${v.used_at ? `${esc(v.used_by_name)} 님이 사용함` : '아직 안 씀 · 1회용 · 쓰면 바로 승인'}</div></div>
+        ${v.used_at ? '' : `<button class="btn sm ghost" data-action="copy" data-text="${esc(v.code)}">복사</button><button class="btn sm danger-ghost" data-action="del-invite" data-code="${esc(v.code)}">삭제</button>`}
+      </div>`).join('') || '<div class="empty small">새 직원에게 줄 1회용 코드를 만들어 보세요</div>'}</div>` : ''}
       <h3 class="section-title">직원</h3>
       <div class="card list">${staff.map((p) => `<div class="list-row">${av(p.name)}
         <div class="grow"><div class="name">${esc(p.name)} ${p.is_admin ? '<span class="tag">관리자</span>' : ''} ${p.id === st.me.id ? '<span class="muted small">(나)</span>' : ''}</div><div class="sub">@${esc(p.username)}${p.approved ? '' : ' · 승인 대기'}</div></div>
@@ -626,6 +638,24 @@
         <label class="field"><span>내용</span><textarea name="content" rows="5" maxlength="500" required placeholder="예: 혈압약이 암로디핀 5mg에서 10mg으로 바뀌었어요. 다음 주 월요일부터 새 약봉투 보낼게요."></textarea></label>
         <button class="btn primary big full">보내기</button>
       </form>`;
+    } else if (m.type === 'bulk') {
+      const p = parseBulk(m.text || '');
+      const ok = p.rows.filter((r) => !r.err);
+      const names = new Set(ok.map((r) => r.name));
+      const meds = ok.filter((r) => r.med).length;
+      inner = `<h2>엑셀로 한번에 등록</h2>
+      <p class="page-sub">엑셀에서 표를 드래그해 복사한 뒤 아래에 붙여넣으세요. 한 줄에 약 하나씩, 같은 이름은 한 분으로 묶여요.</p>
+      <div class="bulk-cols">이름 · 출생연도 · 등급 · 약 이름 · 용량 · 시간 · 요일 · 메모</div>
+      <div class="fields">
+        <textarea id="bulk" data-input="bulk" rows="7" placeholder="엑셀에서 복사한 내용을 붙여넣기 (첫 줄 제목은 있어도 돼요)">${esc(m.text || '')}</textarea>
+        <div class="row gap"><button type="button" class="btn sm ghost" data-action="bulk-sample">예시 넣기</button>
+        <button type="button" class="btn sm ghost" data-action="bulk-template">빈 양식 복사</button></div>
+        ${p.rows.length ? `<div class="bulk-preview">${p.rows.map((r) => `<div class="bulk-row ${r.err ? 'bad' : ''}">
+          <span class="grow"><b>${esc(r.name || '?')}</b> ${r.birth ? r.birth + '년생 ' : ''}${esc(r.grade)}${r.med ? ` · ${esc(r.med)} ${esc(r.dose)} · ${r.time || '?'} · ${r.days ? daysLabel(r.days) : '?'}` : ''}</span>
+          ${r.err ? `<span class="st bad">${esc(r.err)}</span>` : `<span class="st ok">${elderByName(r.name) ? '기존 어르신에 추가' : '새로 등록'}</span>`}</div>`).join('')}</div>` : ''}
+        <button class="btn primary big full" data-action="bulk-go" ${ok.length ? '' : 'disabled'}>${ok.length ? `어르신 ${names.size}명 · 약 ${meds}개 등록` : p.rows.length ? '새로 등록할 게 없어요' : '붙여넣으면 미리보기가 나와요'}</button>
+        ${p.rows.some((r) => r.err) ? '<p class="hint">빨간 줄은 빼고 등록돼요</p>' : ''}
+      </div>`;
     } else if (m.type === 'handle') {
       const r = D().requests.find((x) => x.id === m.id);
       inner = `<h2>요청 처리</h2><div class="card soft"><span class="tag">${KIND[r.kind]}</span> ${esc(elderById(r.elder_id)?.name)} 어르신<p class="req-text">${esc(r.content)}</p></div>
@@ -637,6 +667,77 @@
     }
     return `<div class="sheet-bg" data-action="close-modal"></div><div class="sheet" role="dialog" aria-modal="true">
       <button class="sheet-x" data-action="close-modal" aria-label="닫기">✕</button>${inner}</div>`;
+  }
+
+  // =========================================================
+  //  엑셀 붙여넣기 읽기
+  // =========================================================
+  const BULK_HEAD = ['이름', '출생연도', '등급', '약 이름', '용량', '시간', '요일', '메모'];
+  const BULK_SAMPLE = [
+    BULK_HEAD,
+    ['김순례', '1941', '3등급', '점심 봉지약 (혈압)', '1포', '12:30', '월화수목금', '식후 30분'],
+    ['김순례', '1941', '3등급', '칼슘·비타민D', '1정', '15:00', '월수금', '간식 후'],
+    ['이만석', '1937', '4등급', '점심 봉지약 (당뇨)', '1포', '12:30', '평일', '식후 30분'],
+    ['박정자', '1944', '인지지원', '아스피린 100mg', '1정', '10:00', '평일', '도착 후 물과 함께'],
+    ['박정자', '1944', '인지지원', '점심 봉지약', '1포', '12:30', '평일', ''],
+    ['최봉순', '1939', '5등급', '점심 봉지약 (혈압)', '1포', '12:30', '월수금', ''],
+  ].map((r) => r.join('\t')).join('\n');
+  const elderByName = (n) => D().elders.find((e) => e.active && e.name === n);
+  function parseDays(s) {
+    s = (s || '').replace(/\s|,|·|\//g, '');
+    if (!s || s === '평일') return '12345';
+    if (s === '매일' || s === '월~일' || s === '월-일') return '0123456';
+    if (s === '주말') return '06';
+    const rng = s.match(/^([일월화수목금토])[~-]([일월화수목금토])$/);
+    if (rng) { const a = WD.indexOf(rng[1]), b = WD.indexOf(rng[2]); let o = ''; for (let i = a; i <= b; i++) o += i; return o || null; }
+    if (!/^[일월화수목금토]+$/.test(s)) return null;
+    return [...new Set([...s].map((c) => WD.indexOf(c)))].sort().join('');
+  }
+  function parseTime(s) {
+    s = (s || '').trim();
+    let m = s.match(/^(\d{1,2})[:시.]?\s?(\d{2})?분?$/);
+    if (!m) return null;
+    const h = +m[1], mi = +(m[2] || 0);
+    if (h > 23 || mi > 59) return null;
+    return `${pad(h)}:${pad(mi)}`;
+  }
+  function parseGrade(s) {
+    s = (s || '').trim();
+    if (/^[1-5]$/.test(s)) return s + '등급';
+    if (/^[1-5]등급$/.test(s)) return s;
+    if (s.startsWith('인지')) return '인지지원등급';
+    return s.slice(0, 10);
+  }
+  function parseBulk(text) {
+    const rows = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const c = (line.includes('\t') ? line.split('\t') : line.split(',')).map((x) => x.trim());
+      if (c[0] === '이름') continue;
+      const r = { name: (c[0] || '').slice(0, 20), birth: /^\d{4}$/.test(c[1] || '') ? +c[1] : null, grade: parseGrade(c[2]), med: (c[3] || '').slice(0, 40), dose: (c[4] || '').slice(0, 20), time: parseTime(c[5]), days: parseDays(c[6]), note: (c[7] || '').slice(0, 100) };
+      if (!r.name) r.err = '이름 없음';
+      else if (c[1] && !r.birth) r.err = '출생연도는 4자리';
+      else if (r.med && !r.time) r.err = '시간 형식 (예: 12:30)';
+      else if (r.med && !r.days) r.err = '요일 형식 (예: 월수금, 평일)';
+      else if (r.med && D().meds.some((m) => m.active && m.elder_id === elderByName(r.name)?.id && m.name === r.med && m.time === r.time)) r.err = '이미 등록된 약';
+      else if (rows.some((x) => !x.err && x.name === r.name && x.med === r.med && x.time === r.time)) r.err = '위 줄과 중복';
+      rows.push(r);
+    }
+    return { rows };
+  }
+  async function bulkImport(text) {
+    const ok = parseBulk(text).rows.filter((r) => !r.err);
+    const ids = new Map();
+    let ne = 0, nm = 0;
+    for (const r of ok) {
+      if (!ids.has(r.name)) {
+        const ex = elderByName(r.name);
+        if (ex) ids.set(r.name, ex.id);
+        else { const e = await API.addElder({ name: r.name, birth_year: r.birth, grade: r.grade, note: '' }); ids.set(r.name, e.id); ne++; }
+      }
+      if (r.med) { await API.addMed({ elder_id: ids.get(r.name), name: r.med, dose: r.dose, time: r.time, days: r.days, start_date: today(), end_date: null, note: r.note }); nm++; }
+    }
+    return `어르신 ${ne}명 새로 등록, 약 ${nm}개 추가했어요`;
   }
 
   // =========================================================
@@ -682,6 +783,26 @@
     'dose-pick'(b) { const n = document.querySelector('[data-form="dose"] [name=note]'); st.modal.note = n?.value; st.modal.pick = b.dataset.s; },
     'req-form'() { st.modal = { type: 'req' }; },
     'req-handle'(b) { st.modal = { type: 'handle', id: b.dataset.id }; },
+    'bulk-form'() { st.modal = { type: 'bulk', text: '' }; },
+    'bulk-sample'() { st.modal.text = BULK_SAMPLE; },
+    async 'bulk-template'() { try { await navigator.clipboard.writeText(BULK_HEAD.join('\t')); toast('빈 양식을 복사했어요. 엑셀 첫 칸에 붙여넣으세요'); } catch { toast('복사가 안 돼요. 제목 줄을 직접 만들어주세요'); } return false; },
+    async 'bulk-go'(b) {
+      b.disabled = true;
+      const text = st.modal.text; st.modal = null; render();
+      let msg = '';
+      await run(async () => { msg = await bulkImport(text); });
+      if (msg) toast(msg);
+      return false;
+    },
+    async 'new-invite'() { await run(() => API.newStaffInvite(), '초대 코드를 만들었어요'); },
+    async 'del-invite'(b) { await run(() => API.deleteInvite(b.dataset.code), '삭제했어요'); },
+    async 'copy-guide'(b) {
+      const e = elderById(b.dataset.id), c = myCenter();
+      const url = location.origin + location.pathname;
+      const text = `[복약메이트] ${c?.name || ''}\n${e.name} 어르신이 센터에서 드신 약을 휴대폰으로 확인하실 수 있어요.\n\n1. 아래 주소 접속 → 보호자 → 회원가입\n2. 연결 코드 ${e.invite_code} 입력\n\n${url}`;
+      try { await navigator.clipboard.writeText(text); toast('안내 문구를 복사했어요. 카톡에 붙여넣으세요'); } catch { toast(text); }
+      return false;
+    },
     'preset-time'(b) { const i = document.querySelector('[data-form="med"] [name=time]'); if (i) i.value = b.dataset.t; return false; },
     async give(b) {
       const medId = b.dataset.med;
@@ -720,8 +841,8 @@
       if (!(await API.me())) await API.signIn(f.username.value, f.password.value);
       resetView(); await refresh();
     },
-    async 'create-center'(f) { await run(() => API.createCenter(f.name.value.trim()), '센터를 등록했어요'); },
-    async 'join-center'(f) { await run(() => API.joinCenter(f.code.value), '참여 요청을 보냈어요'); },
+    async 'create-center'(f) { await run(() => API.createCenter(f.name.value.trim(), f.org_no.value.trim(), f.key.value.trim()), '센터를 등록했어요'); },
+    async 'join-center'(f) { const v = f.code.value.trim(); await run(() => API.joinCenter(v), v.length === 8 ? '센터에 들어왔어요' : '참여 요청을 보냈어요'); },
     async 'link-elder'(f) { await run(() => API.linkElder(f.code.value, f.relation.value.trim()), '연결했어요'); },
     async 'center-name'(f) { await run(() => API.updateCenterName(st.me.center_id, f.name.value.trim()), '저장했어요'); },
     async 'my-name'(f) { await run(() => API.updateMyName(st.me.id, f.name.value.trim()), '저장했어요'); },
@@ -773,8 +894,10 @@
     catch (e) { if (auth) st.authErr = e.message; else toast(e.message); }
     st.busy = false; render();
   });
+  let bulkT;
   document.addEventListener('input', (ev) => {
     if (ev.target.dataset.input === 'search') { st.search = ev.target.value; render(); }
+    if (ev.target.dataset.input === 'bulk' && st.modal?.type === 'bulk') { st.modal.text = ev.target.value; clearTimeout(bulkT); bulkT = setTimeout(render, 250); }
   });
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && st.modal) { st.modal = null; render(); } });
 
