@@ -1,0 +1,788 @@
+// =============================================================
+//  app.js — 화면 그리기와 버튼 동작
+//  로그인한 계정이 센터 직원이면 센터 화면, 보호자면 보호자 화면이 떠요.
+//  버튼에는 data-action="이름"을 붙이고, 아래 actions 객체에서 처리해요.
+// =============================================================
+(function () {
+  const $app = document.getElementById('app');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // ---------- 날짜 도우미 ----------
+  const pad = (n) => String(n).padStart(2, '0');
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const today = () => ymd(new Date());
+  const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
+  const WD = ['일', '월', '화', '수', '목', '금', '토'];
+  const fmtDate = (s) => { const d = parse(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WD[d.getDay()]})`; };
+  const fmtTime = (iso) => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const fmtAgo = (iso) => {
+    const m = Math.floor((Date.now() - Date.parse(iso)) / 60000);
+    if (m < 1) return '방금'; if (m < 60) return `${m}분 전`; if (m < 1440) return `${Math.floor(m / 60)}시간 전`;
+    const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()}`;
+  };
+  const slotName = (t) => (t < '11:00' ? '오전' : t < '14:00' ? '점심' : t < '17:00' ? '오후' : '저녁');
+  const monthEnd = (ym) => { const [y, m] = ym.split('-').map(Number); return `${ym}-${pad(new Date(y, m, 0).getDate())}`; };
+  const addMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+  const fmtMonth = (ym) => { const [y, m] = ym.split('-').map(Number); return `${y}년 ${m}월`; };
+  const daysLabel = (days) => (days === '0123456' ? '매일' : days === '12345' ? '평일' : days.split('').map((i) => WD[i]).join('·'));
+
+  // ---------- 상태 ----------
+  const st = {
+    booting: true, me: null, data: null, logs: new Map(), months: new Set(),
+    authRole: 'center', authMode: 'login', authErr: '', busy: false,
+    tab: 'today', view: null, modal: null, date: today(), filter: 'all', month: today().slice(0, 7),
+    reqTab: 'pending', elderSel: null, search: '', recDay: null, toast: '',
+  };
+  const D = () => st.data || { centers: [], profiles: [], elders: [], links: [], meds: [], requests: [] };
+  const elderById = (id) => D().elders.find((e) => e.id === id);
+  const medById = (id) => D().meds.find((m) => m.id === id);
+  const myCenter = () => D().centers.find((c) => c.id === st.me?.center_id);
+  let logIdx = new Map();
+  const reindex = () => { logIdx = new Map([...st.logs.values()].map((l) => [`${l.med_id}|${l.date}`, l])); };
+  const logOf = (medId, date) => logIdx.get(`${medId}|${date}`);
+
+  // 그날 드려야 하는 약
+  function dueOn(date, elderId) {
+    const wd = String(parse(date).getDay());
+    return D().meds.filter((m) => m.active && (!elderId || m.elder_id === elderId) && m.start_date <= date && (!m.end_date || m.end_date >= date) && m.days.includes(wd) && elderById(m.elder_id)?.active)
+      .sort((a, b) => a.time.localeCompare(b.time) || elderById(a.elder_id).name.localeCompare(elderById(b.elder_id).name));
+  }
+  // 약 한 건의 상태: given 드림 / refused 거부 / held 보류 / late 시간 지남 / todo 예정 / missed 기록 없음(지난 날)
+  function stateOf(med, date) {
+    const log = logOf(med.id, date);
+    if (log) return { s: log.status, log };
+    const t = today();
+    if (date < t) return { s: 'missed' };
+    if (date > t) return { s: 'todo' };
+    const now = new Date(), [h, mi] = med.time.split(':').map(Number);
+    return { s: now.getHours() * 60 + now.getMinutes() > h * 60 + mi + 30 ? 'late' : 'todo' };
+  }
+  // 기간 복약률 (보류는 빼고 계산)
+  function stats(elderId, from, to) {
+    const r = { due: 0, given: 0, refused: 0, held: 0, missed: 0 };
+    const end = to < today() ? to : today();
+    for (let d = from; d <= end; d = addDays(d, 1)) {
+      for (const m of dueOn(d, elderId)) {
+        const s = stateOf(m, d).s;
+        if (s === 'todo') continue;
+        r.due++;
+        if (s === 'given') r.given++; else if (s === 'refused') r.refused++; else if (s === 'held') r.held++; else r.missed++;
+      }
+    }
+    const base = r.due - r.held;
+    r.rate = base > 0 ? Math.round((r.given / base) * 100) : null;
+    return r;
+  }
+
+  // ---------- 서버에서 불러오기 ----------
+  async function loadMonths(list) {
+    const need = list.filter((ym) => !st.months.has(ym));
+    if (!need.length) return;
+    const rows = (await Promise.all(need.map((ym) => API.loadLogs(`${ym}-01`, monthEnd(ym))))).flat();
+    need.forEach((ym) => st.months.add(ym));
+    rows.forEach((l) => st.logs.set(l.id, l));
+    reindex();
+  }
+  async function refresh(quiet) {
+    try {
+      st.me = await API.me();
+      if (!st.me) { st.data = null; return render(); }
+      st.data = await API.loadAll();
+      const months = [...st.months];
+      st.months = new Set(); st.logs = new Map();
+      await loadMonths([...new Set([...months, today().slice(0, 7), addMonth(today().slice(0, 7), -1)])]);
+      if (st.me.role === 'guardian') {
+        const mine = D().links.filter((l) => l.guardian_id === st.me.id).map((l) => l.elder_id);
+        if (!mine.includes(st.elderSel)) st.elderSel = mine[0] || null;
+      }
+    } catch (e) { if (!quiet) toast(e.message); }
+    render();
+  }
+  async function run(fn, okMsg) {
+    try { await fn(); if (okMsg) toast(okMsg); }
+    catch (e) { toast(e.message === 'DUP' ? '이미 다른 직원이 기록했어요. 화면을 새로 불러왔어요.' : e.message); }
+    await refresh(true);
+  }
+  let toastT;
+  function toast(msg) {
+    st.toast = msg; render();
+    clearTimeout(toastT); toastT = setTimeout(() => { st.toast = ''; render(); }, 2600);
+  }
+
+  // ---------- 아이콘 ----------
+  const I = {
+    today: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="m9 15 2 2 4-4"/></svg>',
+    pill: '<svg viewBox="0 0 24 24"><rect x="2.8" y="8.2" width="18.4" height="7.6" rx="3.8" transform="rotate(-45 12 12)"/><path d="m8.5 8.5 7 7"/></svg>',
+    people: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.4 0 4 1.6 4.5 4"/></svg>',
+    chart: '<svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg>',
+    chat: '<svg viewBox="0 0 24 24"><path d="M4 5.5h16v10.5H9l-5 4z"/><path d="M8 10h8"/></svg>',
+    gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>',
+    user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.2 4-6.5 8-6.5s7.2 2.3 8 6.5"/></svg>',
+    back: '<svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>',
+    plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
+  };
+  const STATUS = {
+    given: ['드림', 'ok'], refused: ['거부', 'bad'], held: ['보류', 'mid'], late: ['시간 지남', 'bad'], todo: ['예정', 'none'], missed: ['기록 없음', 'bad'],
+  };
+  const KIND = { change: '약 변경', add: '약 추가', stop: '약 중단', etc: '기타' };
+  const REQ = { pending: ['확인 전', 'mid'], done: ['반영 완료', 'ok'], rejected: ['반려', 'none'] };
+  const av = (name, cls = '') => `<span class="av ${cls}">${esc((name || '?').slice(0, 1))}</span>`;
+  const pill = (s, map = STATUS) => `<span class="st ${map[s][1]}">${map[s][0]}</span>`;
+
+  // =========================================================
+  //  화면: 로그인
+  // =========================================================
+  function viewAuth() {
+    const signup = st.authMode === 'signup', center = st.authRole === 'center';
+    return `<div class="auth-wrap"><aside class="auth-intro">
+      <div class="intro-mark">${I.pill}</div>
+      <p class="intro-big">어르신 약,<br>정해진 시간에<br>빠짐없이.</p>
+      <p class="intro-sub">센터는 드린 약을 한 번에 기록하고<br>보호자는 집에서 바로 확인해요.</p>
+    </aside><div class="auth">
+      <div class="logo">${I.pill}</div>
+      <h1 class="auth-title">복약메이트</h1>
+      <p class="auth-sub">주야간보호센터 복약 관리 · 보호자 공유</p>
+      <div class="seg role-seg">
+        <button class="${center ? 'on' : ''}" data-action="auth-role" data-role="center">${I.people}<span>센터 직원</span></button>
+        <button class="${!center ? 'on' : ''}" data-action="auth-role" data-role="guardian">${I.user}<span>보호자</span></button>
+      </div>
+      <form class="auth-form" data-form="${signup ? 'signup' : 'login'}">
+        <input name="username" placeholder="아이디 (영어 소문자·숫자 4~16자)" autocomplete="username" autocapitalize="off" required>
+        <input name="password" type="password" placeholder="비밀번호 (6자 이상)" autocomplete="${signup ? 'new-password' : 'current-password'}" required minlength="6">
+        ${signup ? `<input name="name" placeholder="${center ? '이름 (예: 김요양)' : '이름 (예: 박보호)'}" maxlength="20" required>` : ''}
+        ${st.authErr ? `<p class="error">${esc(st.authErr)}</p>` : ''}
+        <button class="btn primary big" ${st.busy ? 'disabled' : ''}>${center ? '센터 직원' : '보호자'} ${signup ? '회원가입' : '로그인'}</button>
+      </form>
+      <button class="link" data-action="auth-mode">${signup ? '이미 계정이 있어요 → 로그인' : '처음이에요 → 회원가입'}</button>
+      ${API.mode === 'demo' ? `<div class="demo-box">
+        <div><b>체험 모드</b> · 데이터는 이 브라우저에만 저장돼요</div>
+        <div class="row gap">
+          <button class="btn sm ghost" data-action="demo-login" data-u="demo_center">센터 직원으로 체험</button>
+          <button class="btn sm ghost" data-action="demo-login" data-u="demo_family">보호자로 체험</button>
+        </div>
+        <button class="link small" data-action="demo-reset">체험 데이터 처음으로</button>
+      </div>` : ''}
+    </div></div>`;
+  }
+
+  // =========================================================
+  //  화면: 센터 연결 전 (센터 만들기 / 참여 / 승인 대기)
+  // =========================================================
+  function viewCenterSetup() {
+    const c = myCenter();
+    if (st.me.center_id && !st.me.approved) {
+      return `<div class="auth">
+        <div class="logo wait">⏳</div>
+        <h1 class="auth-title sm">승인 기다리는 중</h1>
+        <p class="auth-sub">${esc(c?.name || '센터')} 관리자가 승인하면 바로 쓸 수 있어요</p>
+        <button class="btn primary big w340" data-action="refresh">다시 확인</button>
+        <button class="link" data-action="cancel-join">참여 취소</button>
+        <button class="link" data-action="logout">로그아웃</button>
+      </div>`;
+    }
+    return `<div class="auth">
+      <h1 class="auth-title sm">${esc(st.me.name)}님, 센터를 연결해주세요</h1>
+      <p class="auth-sub">처음 쓰는 센터면 등록하고, 이미 등록된 센터면 코드로 참여해요</p>
+      <form class="card w340" data-form="create-center">
+        <div class="label">새 센터 등록 (관리자)</div>
+        <input name="name" placeholder="센터 이름 (예: 햇살 주야간보호센터)" maxlength="40" required>
+        <button class="btn primary full">등록하기</button>
+      </form>
+      <form class="card w340" data-form="join-center">
+        <div class="label">센터 코드로 참여 (직원)</div>
+        <input name="code" placeholder="관리자에게 받은 6자리 코드" maxlength="6" autocapitalize="characters" required>
+        <button class="btn ghost full">참여 요청</button>
+      </form>
+      <button class="link" data-action="logout">로그아웃</button>
+    </div>`;
+  }
+
+  // =========================================================
+  //  화면: 보호자 연결 전
+  // =========================================================
+  function viewGuardianSetup() {
+    return `<div class="auth">
+      <h1 class="auth-title sm">${esc(st.me.name)}님, 어르신을 연결해주세요</h1>
+      <p class="auth-sub">센터에서 받은 <b>8자리 연결 코드</b>를 넣으면 복약 기록을 볼 수 있어요</p>
+      ${linkForm()}
+      <button class="link" data-action="logout">로그아웃</button>
+    </div>`;
+  }
+  const linkForm = () => `<form class="card w340" data-form="link-elder">
+      <input name="code" placeholder="연결 코드 8자리" maxlength="8" autocapitalize="characters" required>
+      <input name="relation" placeholder="어르신과의 관계 (예: 딸, 아들, 배우자)" maxlength="10">
+      <button class="btn primary full">연결하기</button>
+    </form>`;
+
+  // =========================================================
+  //  공통 틀
+  // =========================================================
+  function topbar(title, { back, right = '' } = {}) {
+    return `<header class="topbar">
+      ${back ? `<button class="icon-btn" data-action="back" aria-label="뒤로">${I.back}</button>` : ''}
+      <h1 class="${back ? 'sm' : ''}">${esc(title)}</h1>${right}
+    </header>`;
+  }
+  function tabbar(tabs) {
+    const place = st.me.role === 'center' ? myCenter()?.name : '보호자';
+    return `<nav class="tabbar" style="--n:${tabs.length}"><div class="brand"><span class="brand-mark">${I.pill}</span><div><div class="brand-name">복약메이트</div><div class="brand-sub">${esc(place || '')}</div></div></div>${tabs.map(([k, label, icon, badge]) =>
+      `<button class="${st.tab === k && !st.view ? 'on' : ''}" data-action="tab" data-tab="${k}">${icon}${badge ? `<span class="badge">${badge}</span>` : ''}<span>${label}</span></button>`).join('')}<div class="side-me">${esc(st.me.name)} · ${st.me.role === 'center' ? '센터 직원' : '보호자'}</div></nav>`;
+  }
+  const demoBar = () => (API.mode === 'demo' ? '<div class="demo-bar">체험 모드 · 데이터는 이 브라우저에만 저장돼요</div>' : '');
+
+  // =========================================================
+  //  센터 화면
+  // =========================================================
+  function viewCenter() {
+    const pend = D().requests.filter((r) => r.status === 'pending').length;
+    let body;
+    if (st.view?.type === 'elder') body = centerElder(st.view.id);
+    else if (st.view?.type === 'record') body = recordView(st.view.id, true);
+    else body = ({ today: centerToday, elders: centerElders, records: centerRecords, requests: requestsView, settings: centerSettings }[st.tab] || centerToday)();
+    return demoBar() + body + tabbar([
+      ['today', '오늘 복약', I.today], ['elders', '어르신', I.people], ['records', '기록', I.chart],
+      ['requests', '보호자 요청', I.chat, pend], ['settings', '설정', I.gear],
+    ]);
+  }
+
+  function centerToday() {
+    const d = st.date, t = today();
+    const items = dueOn(d).map((m) => ({ m, e: elderById(m.elder_id), ...stateOf(m, d) }));
+    const n = (f) => items.filter(f).length;
+    const done = n((x) => x.log), late = n((x) => x.s === 'late' || x.s === 'missed');
+    const shown = st.filter === 'left' ? items.filter((x) => !x.log) : items;
+    const groups = new Map();
+    shown.forEach((x) => { if (!groups.has(x.m.time)) groups.set(x.m.time, []); groups.get(x.m.time).push(x); });
+    const c = myCenter();
+    return `${topbar(d === t ? '오늘 복약' : '복약 기록', { right: `<button class="icon-btn" data-action="refresh" aria-label="새로고침">${I.refresh}</button>` })}
+    <main class="page">
+      <p class="page-sub">${esc(c?.name || '')}</p>
+      <div class="date-nav">
+        <button class="icon-btn sm" data-action="day" data-n="-1" aria-label="전날">‹</button>
+        <b>${fmtDate(d)}</b>
+        <button class="icon-btn sm" data-action="day" data-n="1" aria-label="다음날">›</button>
+        ${d !== t ? '<button class="btn sm ghost" data-action="day" data-n="0">오늘</button>' : ''}
+      </div>
+      <div class="sum">
+        <div><span>드릴 약</span><b>${items.length}</b></div>
+        <div><span>완료</span><b class="ok-t">${done}</b></div>
+        <div><span>남음</span><b>${items.length - done}</b></div>
+        <div><span>${d < t ? '기록 없음' : '시간 지남'}</span><b class="${late ? 'bad-t' : ''}">${late}</b></div>
+      </div>
+      <div class="progress"><div style="width:${items.length ? Math.round((done / items.length) * 100) : 0}%"></div></div>
+      ${late ? `<div class="alert">⚠️ ${d < t ? '기록이 빠진 약' : '시간이 지났는데 아직 안 드린 약'} <b>${late}건</b>이 있어요</div>` : ''}
+      <div class="seg mini">
+        <button class="${st.filter === 'all' ? 'on' : ''}" data-action="filter" data-f="all">전체</button>
+        <button class="${st.filter === 'left' ? 'on' : ''}" data-action="filter" data-f="left">남은 것만</button>
+      </div>
+      ${!items.length ? '<div class="empty">이 날은 드릴 약이 없어요</div>' : !shown.length ? '<div class="empty">🎉 모두 드렸어요</div>' : ''}
+      <div class="slots">${[...groups].map(([time, list]) => {
+        const all = items.filter((x) => x.m.time === time);
+        return `<section class="slot">
+          <div class="slot-head"><b>${time}</b><span>${slotName(time)}</span><span class="grow"></span><span class="cnt">${all.filter((x) => x.log).length}/${all.length}</span></div>
+          ${list.map((x) => doseRow(x, d)).join('')}
+        </section>`;
+      }).join('')}</div>
+    </main>`;
+  }
+  function doseRow({ m, e, s, log }, d) {
+    const canAct = d <= today();
+    return `<div class="dose s-${s}">
+      ${av(e.name)}
+      <button class="grow dose-main" data-action="open-elder" data-id="${e.id}">
+        <div class="name">${esc(e.name)} <span class="muted small">${esc(e.grade)}</span></div>
+        <div class="sub">${esc(m.name)}${m.dose ? ' · ' + esc(m.dose) : ''}${m.note ? ' · ' + esc(m.note) : ''}</div>
+        ${log ? `<div class="who">${pill(s)} ${fmtTime(log.given_at)} · ${esc(log.given_by_name)}${log.note ? ' · ' + esc(log.note) : ''}</div>`
+          : s === 'late' || s === 'missed' ? `<div class="who">${pill(s)}</div>` : ''}
+      </button>
+      ${log ? `<button class="icon-btn sm" data-action="dose-more" data-med="${m.id}" aria-label="기록 수정">${I.more}</button>`
+        : canAct ? `<button class="btn give" data-action="give" data-med="${m.id}">드림</button><button class="icon-btn sm" data-action="dose-more" data-med="${m.id}" aria-label="거부·보류">${I.more}</button>`
+        : '<span class="muted small">예정</span>'}
+    </div>`;
+  }
+
+  function centerElders() {
+    const q = st.search.trim();
+    const list = D().elders.filter((e) => !q || e.name.includes(q));
+    const t = today();
+    const row = (e) => {
+      const due = dueOn(t, e.id), done = due.filter((m) => logOf(m.id, t)).length;
+      const g = D().links.filter((l) => l.elder_id === e.id).length;
+      return `<button class="list-row" data-action="open-elder" data-id="${e.id}">
+        ${av(e.name, e.active ? '' : 'off')}
+        <div class="grow"><div class="name">${esc(e.name)} <span class="muted small">${esc(e.grade)}${e.birth_year ? ' · ' + e.birth_year + '년생' : ''}</span></div>
+        <div class="sub">약 ${D().meds.filter((m) => m.elder_id === e.id && m.active).length}개 · 보호자 ${g}명${e.active ? '' : ' · 이용 종료'}</div></div>
+        ${e.active && due.length ? `<span class="cnt ${done === due.length ? 'ok-t' : ''}">오늘 ${done}/${due.length}</span>` : ''}
+      </button>`;
+    };
+    return `${topbar('어르신', { right: `<button class="icon-btn" data-action="elder-form" aria-label="어르신 추가">${I.plus}</button>` })}
+    <main class="page">
+      <input class="search" id="search" placeholder="이름 검색" value="${esc(st.search)}" data-input="search">
+      <div class="card list">${list.filter((e) => e.active).map(row).join('') || '<div class="empty">+ 버튼으로 어르신을 추가해주세요</div>'}</div>
+      ${list.some((e) => !e.active) ? `<h3 class="section-title">이용 종료</h3><div class="card list">${list.filter((e) => !e.active).map(row).join('')}</div>` : ''}
+    </main>`;
+  }
+
+  function centerElder(id) {
+    const e = elderById(id);
+    if (!e) { st.view = null; return centerElders(); }
+    const meds = D().meds.filter((m) => m.elder_id === id);
+    const links = D().links.filter((l) => l.elder_id === id);
+    const s = stats(id, addDays(today(), -29), today());
+    const medRow = (m) => `<button class="list-row" data-action="med-form" data-elder="${id}" data-id="${m.id}">
+        <div class="time-badge">${m.time}</div>
+        <div class="grow"><div class="name">${esc(m.name)} <span class="muted small">${esc(m.dose)}</span></div>
+        <div class="sub">${daysLabel(m.days)}${m.note ? ' · ' + esc(m.note) : ''}${m.end_date ? ' · ~' + m.end_date.slice(5).replace('-', '/') : ''}</div></div>
+      </button>`;
+    return `${topbar(e.name, { back: true, right: `<button class="btn sm ghost" data-action="elder-form" data-id="${id}">정보 수정</button>` })}
+    <main class="page">
+      <div class="card info">
+        ${av(e.name, 'lg')}
+        <div class="grow"><div class="name lg">${esc(e.name)}</div>
+        <div class="sub">${esc(e.grade) || '등급 미입력'}${e.birth_year ? ' · ' + e.birth_year + '년생' : ''}</div>
+        ${e.note ? `<div class="note">📝 ${esc(e.note)}</div>` : ''}</div>
+      </div>
+      <button class="card rate-card" data-action="open-record" data-id="${id}">
+        <div><div class="label">최근 30일 복약률</div><div class="big-num">${s.rate ?? '-'}<span>%</span></div></div>
+        <div class="mini-stats"><span>드림 ${s.given}</span><span>거부 ${s.refused}</span><span>보류 ${s.held}</span><span class="${s.missed ? 'bad-t' : ''}">기록 없음 ${s.missed}</span></div>
+        <span class="chev">›</span>
+      </button>
+
+      <div class="section-head"><h3>센터에서 드리는 약</h3><button class="btn sm primary" data-action="med-form" data-elder="${id}">+ 약 추가</button></div>
+      <div class="card list">${meds.filter((m) => m.active).map(medRow).join('') || '<div class="empty">등록된 약이 없어요</div>'}</div>
+      ${meds.some((m) => !m.active) ? `<div class="label pad">중단한 약</div><div class="card list dim">${meds.filter((m) => !m.active).map(medRow).join('')}</div>` : ''}
+
+      <div class="section-head"><h3>보호자 연결</h3></div>
+      <div class="card">
+        <div class="code-box"><div><div class="label">연결 코드 (보호자에게 알려주세요)</div><div class="code">${esc(e.invite_code)}</div></div>
+          <div class="col"><button class="btn sm ghost" data-action="copy" data-text="${esc(e.invite_code)}">복사</button>
+          <button class="btn sm ghost" data-action="new-code" data-id="${id}">새 코드</button></div></div>
+        <div class="list">${links.map((l) => `<div class="list-row">${av(l.guardian_name)}<div class="grow"><div class="name">${esc(l.guardian_name)}</div><div class="sub">${esc(l.relation || '보호자')}</div></div>
+          <button class="btn sm danger-ghost" data-action="unlink" data-g="${l.guardian_id}" data-e="${id}">연결 해제</button></div>`).join('') || '<div class="empty small">아직 연결된 보호자가 없어요</div>'}</div>
+      </div>
+    </main>`;
+  }
+
+  function centerRecords() {
+    const ym = st.month, from = `${ym}-01`, to = monthEnd(ym);
+    const elders = D().elders.filter((e) => e.active);
+    const rows = elders.map((e) => ({ e, s: stats(e.id, from, to) }));
+    const tot = rows.reduce((a, { s }) => ({ g: a.g + s.given, b: a.b + s.due - s.held, r: a.r + s.refused, m: a.m + s.missed }), { g: 0, b: 0, r: 0, m: 0 });
+    return `${topbar('기록')}
+    <main class="page">
+      ${monthNav()}
+      <div class="sum three">
+        <div><span>센터 복약률</span><b>${tot.b ? Math.round((tot.g / tot.b) * 100) : '-'}%</b></div>
+        <div><span>거부</span><b>${tot.r}</b></div>
+        <div><span>기록 없음</span><b class="${tot.m ? 'bad-t' : ''}">${tot.m}</b></div>
+      </div>
+      <div class="card list">${rows.map(({ e, s }) => `<button class="list-row" data-action="open-record" data-id="${e.id}">
+        ${av(e.name)}
+        <div class="grow"><div class="name">${esc(e.name)}</div>
+          <div class="bar"><div style="width:${s.rate ?? 0}%" class="${(s.rate ?? 100) < 80 ? 'warn' : ''}"></div></div>
+          <div class="sub">드림 ${s.given} · 거부 ${s.refused} · 보류 ${s.held} · 기록 없음 ${s.missed}</div></div>
+        <b class="pct">${s.rate ?? '-'}%</b>
+      </button>`).join('') || '<div class="empty">어르신이 없어요</div>'}</div>
+      <p class="hint">복약률 = 드림 ÷ (드릴 약 − 보류). 같은 기록이 보호자 앱에도 보여요.</p>
+    </main>`;
+  }
+  const monthNav = () => `<div class="date-nav">
+      <button class="icon-btn sm" data-action="month" data-n="-1" aria-label="이전 달">‹</button><b>${fmtMonth(st.month)}</b>
+      <button class="icon-btn sm" data-action="month" data-n="1" aria-label="다음 달" ${st.month >= today().slice(0, 7) ? 'disabled' : ''}>›</button></div>`;
+
+  // 어르신 한 분 월별 기록 (센터·보호자 같이 씀)
+  function recordView(id, withTop) {
+    const e = elderById(id);
+    if (!e) return '';
+    const ym = st.month, from = `${ym}-01`, to = monthEnd(ym), t = today();
+    const s = stats(id, from, to);
+    const first = parse(from).getDay(), last = parse(to).getDate();
+    let cells = '<div class="cal-week">' + WD.map((w) => `<span>${w}</span>`).join('') + '</div><div class="cal">';
+    for (let i = 0; i < first; i++) cells += '<span></span>';
+    for (let day = 1; day <= last; day++) {
+      const d = `${ym}-${pad(day)}`, due = dueOn(d, id);
+      let cls = 'none';
+      if (due.length && d <= t) {
+        const ss = due.map((m) => stateOf(m, d).s);
+        const active = ss.filter((x) => x !== 'held' && x !== 'todo');
+        cls = !active.length ? (ss.includes('todo') ? 'wait' : 'held') : active.every((x) => x === 'given') ? 'ok' : active.some((x) => x === 'given') ? 'mid' : 'bad';
+        if (d === t && ss.includes('todo') && cls === 'ok') cls = 'wait';
+      }
+      cells += `<button class="cal-d ${cls} ${d === st.recDay ? 'sel' : ''} ${d === t ? 'today' : ''}" data-action="rec-day" data-d="${d}" ${due.length ? '' : 'disabled'}>${day}</button>`;
+    }
+    cells += '</div>';
+    const sel = st.recDay && st.recDay.startsWith(ym) ? st.recDay : (t.startsWith(ym) ? t : null);
+    const dayList = sel ? dueOn(sel, id).map((m) => {
+      const x = stateOf(m, sel);
+      return `<div class="tl ${x.s}"><div class="tl-time">${m.time}</div><div class="grow"><div class="name">${esc(m.name)} <span class="muted small">${esc(m.dose)}</span></div>
+        <div class="sub">${x.log ? `${fmtTime(x.log.given_at)} · ${esc(x.log.given_by_name)}${x.log.note ? ' · ' + esc(x.log.note) : ''}` : x.s === 'todo' ? `${m.time} 예정` : ''}</div></div>${pill(x.s)}</div>`;
+    }).join('') : '';
+    return `${withTop ? topbar(`${e.name} 기록`, { back: true }) : ''}
+    <main class="page">
+      ${monthNav()}
+      <div class="card rate-card plain">
+        <div><div class="label">${fmtMonth(ym)} 복약률</div><div class="big-num">${s.rate ?? '-'}<span>%</span></div></div>
+        <div class="mini-stats"><span>드림 ${s.given}</span><span>거부 ${s.refused}</span><span>보류 ${s.held}</span><span class="${s.missed ? 'bad-t' : ''}">기록 없음 ${s.missed}</span></div>
+      </div>
+      <div class="card">${cells}
+        <div class="legend"><span class="ok">모두 드림</span><span class="mid">일부</span><span class="bad">못 드림</span><span class="held">보류</span></div></div>
+      ${sel ? `<h3 class="section-title">${fmtDate(sel)}</h3><div class="card list">${dayList || '<div class="empty small">이 날은 센터에서 드리는 약이 없어요</div>'}</div>` : ''}
+    </main>`;
+  }
+
+  function requestsView() {
+    const guardian = st.me.role === 'guardian';
+    const all = D().requests.filter((r) => !guardian || r.guardian_id === st.me.id);
+    const list = all.filter((r) => (st.reqTab === 'pending' ? r.status === 'pending' : r.status !== 'pending'));
+    return `${topbar(guardian ? '센터에 알리기' : '보호자 요청', { right: guardian ? `<button class="icon-btn" data-action="req-form" aria-label="새 요청">${I.plus}</button>` : '' })}
+    <main class="page">
+      ${guardian ? '<p class="page-sub">병원에서 약이 바뀌었거나 새로 생기면 센터에 알려주세요. 센터가 확인하고 약 목록에 반영해요.</p>' : '<p class="page-sub">보호자가 보낸 약 변경 알림이에요. 확인 후 약 목록을 고치고 처리해주세요.</p>'}
+      <div class="seg mini">
+        <button class="${st.reqTab === 'pending' ? 'on' : ''}" data-action="req-tab" data-t="pending">확인 전 ${all.filter((r) => r.status === 'pending').length}</button>
+        <button class="${st.reqTab === 'done' ? 'on' : ''}" data-action="req-tab" data-t="done">처리됨</button>
+      </div>
+      ${list.map((r) => {
+        const e = elderById(r.elder_id), rel = D().links.find((l) => l.guardian_id === r.guardian_id && l.elder_id === r.elder_id)?.relation;
+        return `<div class="card req">
+          <div class="row"><span class="tag">${KIND[r.kind]}</span><b class="grow">${esc(e?.name || '')} 어르신</b>${pill(r.status, REQ)}</div>
+          <p class="req-text">${esc(r.content)}</p>
+          <div class="sub">${esc(r.guardian_name)}${rel ? ` (${esc(rel)})` : ''} · ${fmtAgo(r.created_at)}</div>
+          ${r.reply || r.handled_at ? `<div class="reply">↳ ${esc(r.handled_by_name)}: ${esc(r.reply || (r.status === 'done' ? '반영했어요' : '확인했어요'))}</div>` : ''}
+          ${!guardian && r.status === 'pending' ? `<div class="row gap end">
+            <button class="btn sm ghost" data-action="open-elder" data-id="${r.elder_id}">약 목록 열기</button>
+            <button class="btn sm primary" data-action="req-handle" data-id="${r.id}">처리하기</button></div>` : ''}
+          ${guardian && r.status === 'pending' ? '<div class="row end"><button class="link small" data-action="req-del" data-id="' + r.id + '">요청 취소</button></div>' : ''}
+        </div>`;
+      }).join('') || `<div class="empty">${st.reqTab === 'pending' ? '확인할 요청이 없어요' : '처리된 요청이 없어요'}</div>`}
+    </main>`;
+  }
+
+  function centerSettings() {
+    const c = myCenter(), admin = st.me.is_admin;
+    const staff = D().profiles.filter((p) => p.role === 'center');
+    return `${topbar('설정')}
+    <main class="page">
+      <div class="card">
+        <div class="label">센터</div>
+        ${admin ? `<form class="row gap" data-form="center-name"><input name="name" value="${esc(c?.name)}" maxlength="40" required><button class="btn sm ghost">저장</button></form>` : `<div class="name">${esc(c?.name)}</div>`}
+        <div class="code-box top"><div><div class="label">직원 참여 코드</div><div class="code">${esc(c?.code)}</div></div>
+        <button class="btn sm ghost" data-action="copy" data-text="${esc(c?.code)}">복사</button></div>
+      </div>
+      <h3 class="section-title">직원</h3>
+      <div class="card list">${staff.map((p) => `<div class="list-row">${av(p.name)}
+        <div class="grow"><div class="name">${esc(p.name)} ${p.is_admin ? '<span class="tag">관리자</span>' : ''} ${p.id === st.me.id ? '<span class="muted small">(나)</span>' : ''}</div><div class="sub">@${esc(p.username)}${p.approved ? '' : ' · 승인 대기'}</div></div>
+        ${admin && p.id !== st.me.id ? (p.approved ? `<button class="btn sm danger-ghost" data-action="staff" data-id="${p.id}" data-ok="0">내보내기</button>`
+          : `<button class="btn sm ghost" data-action="staff" data-id="${p.id}" data-ok="0">거절</button><button class="btn sm primary" data-action="staff" data-id="${p.id}" data-ok="1">승인</button>`) : ''}
+      </div>`).join('')}</div>
+      ${myInfo()}
+    </main>`;
+  }
+  const myInfo = () => `<h3 class="section-title">내 정보</h3>
+      <div class="card">
+        <form class="row gap" data-form="my-name"><input name="name" value="${esc(st.me.name)}" maxlength="20" required><button class="btn sm ghost">저장</button></form>
+        <div class="sub pad-t">아이디 @${esc(st.me.username)} · ${st.me.role === 'center' ? '센터 직원' : '보호자'} 계정</div>
+      </div>
+      <button class="btn outline full" data-action="logout">로그아웃</button>
+      ${API.mode === 'demo' ? '<button class="link small center-block" data-action="demo-reset">체험 데이터 처음으로</button>' : ''}`;
+
+  // =========================================================
+  //  보호자 화면
+  // =========================================================
+  function viewGuardian() {
+    let body;
+    if (st.tab === 'requests') body = requestsView();
+    else if (st.tab === 'my') body = guardianMy();
+    else if (st.tab === 'records') body = topbar('기록') + elderSwitch() + recordView(st.elderSel, false);
+    else if (st.tab === 'meds') body = guardianMeds();
+    else body = guardianToday();
+    const done = D().requests.filter((r) => r.guardian_id === st.me.id && r.status !== 'pending' && Date.now() - Date.parse(r.handled_at || 0) < 3 * 86400e3).length;
+    return demoBar() + body + tabbar([
+      ['today', '오늘', I.today], ['meds', '약 목록', I.pill], ['records', '기록', I.chart], ['requests', '센터에 알리기', I.chat, done], ['my', 'MY', I.user],
+    ]);
+  }
+  function elderSwitch() {
+    const mine = D().links.filter((l) => l.guardian_id === st.me.id);
+    if (mine.length < 2) return '';
+    return `<div class="chips">${mine.map((l) => { const e = elderById(l.elder_id); return e ? `<button class="chipbtn ${st.elderSel === e.id ? 'on' : ''}" data-action="pick-elder" data-id="${e.id}">${esc(e.name)}</button>` : ''; }).join('')}</div>`;
+  }
+  function guardianToday() {
+    const e = elderById(st.elderSel), t = today();
+    if (!e) return topbar('오늘') + '<main class="page"><div class="empty">연결된 어르신 정보를 불러올 수 없어요</div></main>';
+    const c = D().centers.find((x) => x.id === e.center_id);
+    const items = dueOn(t, e.id).map((m) => ({ m, ...stateOf(m, t) }));
+    const done = items.filter((x) => x.s === 'given').length;
+    const bad = items.filter((x) => x.s === 'refused').length;
+    const msg = !items.length ? '오늘은 센터에서 드릴 약이 없어요'
+      : done === items.length ? '오늘 센터 약을 모두 드셨어요'
+      : bad ? '드시지 않은 약이 있어요. 아래 사유를 확인해주세요'
+      : '센터에서 시간에 맞춰 챙겨드리고 있어요';
+    return `${topbar('오늘')}
+    ${elderSwitch()}
+    <main class="page">
+      <p class="page-sub">${fmtDate(t)} · ${esc(c?.name || '')}</p>
+      <div class="card hero ${items.length && done === items.length ? 'all' : ''}">
+        ${av(e.name, 'lg')}
+        <div class="grow"><div class="name lg">${esc(e.name)} 어르신</div><div class="sub wrap">${msg}</div></div>
+        ${items.length ? `<div class="ring" style="--p:${Math.round((done / items.length) * 100)}"><b>${done}/${items.length}</b></div>` : ''}
+      </div>
+      ${items.length ? `<h3 class="section-title">센터 복약</h3><div class="card list">${items.map((x) => `<div class="tl ${x.s}">
+        <div class="tl-time">${x.m.time}</div>
+        <div class="grow"><div class="name">${esc(x.m.name)} <span class="muted small">${esc(x.m.dose)}</span></div>
+        <div class="sub wrap">${x.log ? `${fmtTime(x.log.given_at)} · ${esc(x.log.given_by_name)} 선생님${x.log.note ? ' · ' + esc(x.log.note) : ''}` : x.s === 'late' ? '아직 기록 전이에요' : `${slotName(x.m.time)} ${x.m.time}에 드릴 예정`}</div></div>
+        ${x.s === 'late' || x.s === 'todo' ? '<span class="st none">기록 전</span>' : pill(x.s)}
+      </div>`).join('')}</div>` : ''}
+      <p class="hint">센터 직원이 약을 드리면 바로 여기에 기록돼요. 집에서 드시는 약은 지금은 기록 대상이 아니에요.</p>
+    </main>`;
+  }
+  function guardianMeds() {
+    const e = elderById(st.elderSel);
+    const meds = e ? D().meds.filter((m) => m.elder_id === e.id && m.active) : [];
+    return `${topbar('약 목록')}
+    ${elderSwitch()}
+    <main class="page">
+      <p class="page-sub">${e ? esc(e.name) + ' 어르신이 센터에서 드시는 약이에요' : ''}</p>
+      <div class="card list">${meds.map((m) => `<div class="list-row"><div class="time-badge">${m.time}</div>
+        <div class="grow"><div class="name">${esc(m.name)} <span class="muted small">${esc(m.dose)}</span></div>
+        <div class="sub">${daysLabel(m.days)}${m.note ? ' · ' + esc(m.note) : ''}${m.end_date ? ' · ' + m.end_date.slice(5).replace('-', '/') + '까지' : ''}</div></div></div>`).join('') || '<div class="empty">등록된 약이 없어요</div>'}</div>
+      <button class="btn primary full big" data-action="req-form">약이 바뀌었나요? 센터에 알리기</button>
+    </main>`;
+  }
+  function guardianMy() {
+    const mine = D().links.filter((l) => l.guardian_id === st.me.id);
+    return `${topbar('MY')}
+    <main class="page">
+      <h3 class="section-title first">연결된 어르신</h3>
+      <div class="card list">${mine.map((l) => { const e = elderById(l.elder_id), c = e && D().centers.find((x) => x.id === e.center_id);
+        return `<div class="list-row">${av(e?.name)}<div class="grow"><div class="name">${esc(e?.name || '')}</div><div class="sub">${esc(c?.name || '')} · ${esc(l.relation || '보호자')}</div></div>
+          <button class="btn sm danger-ghost" data-action="unlink" data-g="${st.me.id}" data-e="${l.elder_id}">연결 해제</button></div>`; }).join('')}</div>
+      <h3 class="section-title">어르신 추가 연결</h3>
+      ${linkForm().replace('card w340', 'card')}
+      ${myInfo()}
+    </main>`;
+  }
+
+  // =========================================================
+  //  팝업 (아래에서 올라오는 시트)
+  // =========================================================
+  function viewModal() {
+    const m = st.modal;
+    if (!m) return '';
+    let inner = '';
+    if (m.type === 'elder') {
+      const e = m.id ? elderById(m.id) : {};
+      const grades = ['1등급', '2등급', '3등급', '4등급', '5등급', '인지지원등급'];
+      inner = `<h2>${m.id ? '어르신 정보 수정' : '어르신 추가'}</h2>
+      <form data-form="elder" class="fields">
+        <label class="field"><span>이름</span><input name="name" value="${esc(e.name)}" maxlength="20" required></label>
+        <div class="two">
+          <label class="field"><span>출생 연도</span><input name="birth_year" type="number" min="1900" max="2030" value="${esc(e.birth_year ?? '')}" placeholder="1942"></label>
+          <label class="field"><span>장기요양 등급</span><select name="grade"><option value="">선택 안 함</option>${grades.map((g) => `<option ${e.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
+        </div>
+        <label class="field"><span>복약 메모 (직원끼리 공유)</span><input name="note" value="${esc(e.note)}" maxlength="200" placeholder="예: 삼킴이 느려 물과 함께 천천히"></label>
+        <button class="btn primary big full">저장</button>
+        ${m.id ? `<button type="button" class="btn ghost full" data-action="elder-active" data-id="${m.id}">${e.active ? '이용 종료로 바꾸기' : '다시 이용 중으로'}</button>
+          ${st.me.is_admin ? `<button type="button" class="btn danger-ghost full" data-action="elder-del" data-id="${m.id}">어르신과 모든 기록 삭제</button>` : ''}` : ''}
+      </form>`;
+    } else if (m.type === 'med') {
+      const x = m.id ? medById(m.id) : { days: '12345', time: '12:30', start_date: today() };
+      inner = `<h2>${m.id ? '약 수정' : '약 추가'}</h2><p class="page-sub">${esc(elderById(m.elderId)?.name)} 어르신 · 센터에서 드리는 약</p>
+      <form data-form="med" class="fields">
+        <label class="field"><span>약 이름</span><input name="name" value="${esc(x.name)}" maxlength="40" required placeholder="예: 점심 봉지약 (혈압)"></label>
+        <div class="two">
+          <label class="field"><span>용량</span><input name="dose" value="${esc(x.dose)}" maxlength="20" placeholder="1포, 1정"></label>
+          <label class="field"><span>드리는 시간</span><input name="time" type="time" value="${esc(x.time)}" required></label>
+        </div>
+        <div class="presets">${['10:00', '12:30', '15:00', '17:30'].map((t) => `<button type="button" class="chipbtn sm" data-action="preset-time" data-t="${t}">${t} ${slotName(t)}</button>`).join('')}</div>
+        <div class="field"><span>요일</span><div class="days">${WD.map((w, i) => `<label class="day"><input type="checkbox" name="d${i}" ${x.days.includes(String(i)) ? 'checked' : ''}><span>${w}</span></label>`).join('')}</div></div>
+        <div class="two">
+          <label class="field"><span>시작일</span><input name="start_date" type="date" value="${esc(x.start_date)}" required></label>
+          <label class="field"><span>종료일 (선택)</span><input name="end_date" type="date" value="${esc(x.end_date || '')}"></label>
+        </div>
+        <label class="field"><span>메모</span><input name="note" value="${esc(x.note)}" maxlength="100" placeholder="예: 식후 30분"></label>
+        <button class="btn primary big full">저장</button>
+        ${m.id ? `<button type="button" class="btn ghost full" data-action="med-active" data-id="${m.id}">${x.active ? '복용 중단' : '다시 복용 시작'}</button>
+          <button type="button" class="btn danger-ghost full" data-action="med-del" data-id="${m.id}">약과 기록 삭제</button>` : ''}
+      </form>`;
+    } else if (m.type === 'dose') {
+      const med = medById(m.medId), e = elderById(med.elder_id), log = logOf(med.id, m.date);
+      const cur = m.pick || log?.status || 'refused';
+      inner = `<h2>${esc(e.name)} · ${esc(med.name)}</h2><p class="page-sub">${fmtDate(m.date)} ${med.time} · ${esc(med.dose)}</p>
+      ${log ? `<div class="card soft">현재 기록: ${pill(log.status)} ${fmtTime(log.given_at)} · ${esc(log.given_by_name)}${log.note ? ' · ' + esc(log.note) : ''}</div>` : ''}
+      <form data-form="dose" class="fields">
+        <div class="seg">${['given', 'refused', 'held'].map((s) => `<button type="button" class="${cur === s ? 'on' : ''}" data-action="dose-pick" data-s="${s}">${STATUS[s][0]}</button>`).join('')}</div>
+        <label class="field"><span>사유·메모 ${cur === 'given' ? '(선택)' : '(보호자에게 보여요)'}</span>
+          <input name="note" value="${esc(m.note ?? log?.note ?? '')}" maxlength="100" placeholder="${cur === 'refused' ? '예: 드시기 싫다고 하심' : cur === 'held' ? '예: 결석, 병원 진료로 조퇴' : '예: 반만 드심'}"></label>
+        <button class="btn primary big full">${log ? '기록 수정' : '기록하기'}</button>
+        ${log ? `<button type="button" class="btn danger-ghost full" data-action="undo" data-id="${log.id}">기록 지우기 (안 드린 상태로)</button>` : ''}
+      </form>`;
+    } else if (m.type === 'req') {
+      const mine = D().links.filter((l) => l.guardian_id === st.me.id);
+      inner = `<h2>센터에 알리기</h2><p class="page-sub">약봉투나 처방전 내용을 적어주시면 센터가 확인 후 반영해요</p>
+      <form data-form="req" class="fields">
+        ${mine.length > 1 ? `<label class="field"><span>어르신</span><select name="elder_id">${mine.map((l) => `<option value="${l.elder_id}" ${l.elder_id === st.elderSel ? 'selected' : ''}>${esc(elderById(l.elder_id)?.name)}</option>`).join('')}</select></label>` : `<input type="hidden" name="elder_id" value="${st.elderSel}">`}
+        <label class="field"><span>종류</span><select name="kind">${Object.entries(KIND).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label class="field"><span>내용</span><textarea name="content" rows="5" maxlength="500" required placeholder="예: 혈압약이 암로디핀 5mg에서 10mg으로 바뀌었어요. 다음 주 월요일부터 새 약봉투 보낼게요."></textarea></label>
+        <button class="btn primary big full">보내기</button>
+      </form>`;
+    } else if (m.type === 'handle') {
+      const r = D().requests.find((x) => x.id === m.id);
+      inner = `<h2>요청 처리</h2><div class="card soft"><span class="tag">${KIND[r.kind]}</span> ${esc(elderById(r.elder_id)?.name)} 어르신<p class="req-text">${esc(r.content)}</p></div>
+      <form data-form="handle" class="fields">
+        <label class="field"><span>보호자에게 답장 (선택)</span><input name="reply" maxlength="200" placeholder="예: 다음 주 월요일부터 새 약으로 드릴게요"></label>
+        <div class="two"><button type="button" class="btn ghost big" data-action="handle-go" data-s="rejected">반려</button>
+        <button type="button" class="btn primary big" data-action="handle-go" data-s="done">반영 완료</button></div>
+      </form>`;
+    }
+    return `<div class="sheet-bg" data-action="close-modal"></div><div class="sheet" role="dialog" aria-modal="true">
+      <button class="sheet-x" data-action="close-modal" aria-label="닫기">✕</button>${inner}</div>`;
+  }
+
+  // =========================================================
+  //  그리기
+  // =========================================================
+  function render() {
+    const f = document.activeElement, fid = f?.id, sel = fid && f.selectionStart;
+    let html;
+    if (st.booting) html = '<div class="auth"><div class="logo">' + I.pill + '</div></div>';
+    else if (!st.me) html = viewAuth();
+    else if (st.me.role === 'center') html = !st.me.center_id || !st.me.approved ? viewCenterSetup() : viewCenter();
+    else html = !D().links.some((l) => l.guardian_id === st.me.id) ? viewGuardianSetup() : viewGuardian();
+    $app.innerHTML = html + viewModal() + (st.toast ? `<div class="toast">${esc(st.toast)}</div>` : '');
+    if (fid) { const el = document.getElementById(fid); if (el) { el.focus(); try { el.setSelectionRange(sel, sel); } catch {} } }
+  }
+  const go = (patch) => { Object.assign(st, patch); render(); if (patch.tab || patch.view !== undefined) window.scrollTo(0, 0); };
+
+  // =========================================================
+  //  버튼 동작
+  // =========================================================
+  const actions = {
+    'auth-role'(b) { st.authRole = b.dataset.role; st.authErr = ''; },
+    'auth-mode'() { st.authMode = st.authMode === 'login' ? 'signup' : 'login'; st.authErr = ''; },
+    async 'demo-login'(b) { await API.signIn(b.dataset.u, '123456'); resetView(); await refresh(); },
+    async 'demo-reset'() { if (!confirm('체험 데이터를 처음 상태로 되돌릴까요?')) return; API.resetDemo(); st.me = null; resetView(); await refresh(); },
+    async logout() { await API.signOut(); st.me = null; st.data = null; resetView(); render(); },
+    async refresh() { await refresh(); toast('새로 불러왔어요'); },
+    async 'cancel-join'() { await run(() => API.cancelJoin()); },
+    tab(b) { go({ tab: b.dataset.tab, view: null, recDay: null }); return false; },
+    back() { go({ view: null }); return false; },
+    day(b) { const n = +b.dataset.n; st.date = n ? addDays(st.date, n) : today(); loadMonths([st.date.slice(0, 7)]).then(render); },
+    month(b) { st.month = addMonth(st.month, +b.dataset.n); st.recDay = null; loadMonths([st.month]).then(render); },
+    filter(b) { st.filter = b.dataset.f; },
+    'open-elder'(b) { if (st.me.role !== 'center') return false; go({ view: { type: 'elder', id: b.dataset.id } }); return false; },
+    'open-record'(b) { go({ view: { type: 'record', id: b.dataset.id }, recDay: null }); return false; },
+    'rec-day'(b) { st.recDay = b.dataset.d; },
+    'pick-elder'(b) { st.elderSel = b.dataset.id; },
+    'req-tab'(b) { st.reqTab = b.dataset.t; },
+    'close-modal'() { st.modal = null; },
+    'elder-form'(b) { st.modal = { type: 'elder', id: b.dataset.id }; },
+    'med-form'(b) { st.modal = { type: 'med', elderId: b.dataset.elder, id: b.dataset.id }; },
+    'dose-more'(b) { st.modal = { type: 'dose', medId: b.dataset.med, date: st.date }; },
+    'dose-pick'(b) { const n = document.querySelector('[data-form="dose"] [name=note]'); st.modal.note = n?.value; st.modal.pick = b.dataset.s; },
+    'req-form'() { st.modal = { type: 'req' }; },
+    'req-handle'(b) { st.modal = { type: 'handle', id: b.dataset.id }; },
+    'preset-time'(b) { const i = document.querySelector('[data-form="med"] [name=time]'); if (i) i.value = b.dataset.t; return false; },
+    async give(b) {
+      const medId = b.dataset.med;
+      b.disabled = true;
+      await run(() => API.logDose({ med_id: medId, date: st.date, status: 'given', note: '' }));
+    },
+    async undo(b) { if (!confirm('이 기록을 지울까요?')) return false; st.modal = null; await run(() => API.undoDose(b.dataset.id), '기록을 지웠어요'); },
+    async 'new-code'(b) { if (!confirm('새 코드를 만들면 예전 코드로는 연결할 수 없어요. 이미 연결된 보호자는 그대로예요.')) return false; await run(() => API.newInviteCode(b.dataset.id), '새 연결 코드를 만들었어요'); },
+    async unlink(b) { if (!confirm('연결을 해제할까요? 해제하면 더 이상 기록을 볼 수 없어요.')) return false; await run(() => API.unlink(b.dataset.g, b.dataset.e), '연결을 해제했어요'); },
+    async copy(b) { try { await navigator.clipboard.writeText(b.dataset.text); toast('복사했어요'); } catch { toast(b.dataset.text); } return false; },
+    async staff(b) { const ok = b.dataset.ok === '1'; if (!ok && !confirm('이 직원을 센터에서 내보낼까요?')) return false; await run(() => API.approveStaff(b.dataset.id, ok), ok ? '승인했어요' : '처리했어요'); },
+    async 'elder-active'(b) { const e = elderById(b.dataset.id); st.modal = null; await run(() => API.updateElder(e.id, { active: !e.active })); },
+    async 'elder-del'(b) { if (!confirm('어르신과 약·복약 기록이 모두 지워져요. 되돌릴 수 없어요. 삭제할까요?')) return false; st.modal = null; st.view = null; await run(() => API.deleteElder(b.dataset.id), '삭제했어요'); },
+    async 'med-active'(b) { const x = medById(b.dataset.id); st.modal = null; await run(() => API.updateMed(x.id, { active: !x.active }), x.active ? '복용 중단했어요' : '다시 시작했어요'); },
+    async 'med-del'(b) { if (!confirm('이 약과 지금까지의 복약 기록이 지워져요. 기록을 남기려면 "복용 중단"을 써주세요. 삭제할까요?')) return false; st.modal = null; await run(() => API.deleteMed(b.dataset.id), '삭제했어요'); },
+    async 'req-del'(b) { if (!confirm('요청을 취소할까요?')) return false; await run(() => API.deleteRequest(b.dataset.id)); },
+    async 'handle-go'(b) {
+      const reply = document.querySelector('[data-form="handle"] [name=reply]')?.value.trim() || '';
+      const id = st.modal.id; st.modal = null;
+      await run(() => API.handleRequest(id, { status: b.dataset.s, reply }), '처리했어요');
+    },
+  };
+  const forms = {
+    async login(f) {
+      const u = f.username.value, p = f.password.value;
+      await API.signIn(u, p);
+      const me = await API.me();
+      if (me && me.role !== st.authRole) {
+        await API.signOut();
+        throw new Error(me.role === 'center' ? '센터 직원 계정이에요. 위에서 "센터 직원"을 골라주세요.' : '보호자 계정이에요. 위에서 "보호자"를 골라주세요.');
+      }
+      resetView(); await refresh();
+    },
+    async signup(f) {
+      await API.signUp({ username: f.username.value, password: f.password.value, name: f.name.value, role: st.authRole });
+      if (!(await API.me())) await API.signIn(f.username.value, f.password.value);
+      resetView(); await refresh();
+    },
+    async 'create-center'(f) { await run(() => API.createCenter(f.name.value.trim()), '센터를 등록했어요'); },
+    async 'join-center'(f) { await run(() => API.joinCenter(f.code.value), '참여 요청을 보냈어요'); },
+    async 'link-elder'(f) { await run(() => API.linkElder(f.code.value, f.relation.value.trim()), '연결했어요'); },
+    async 'center-name'(f) { await run(() => API.updateCenterName(st.me.center_id, f.name.value.trim()), '저장했어요'); },
+    async 'my-name'(f) { await run(() => API.updateMyName(st.me.id, f.name.value.trim()), '저장했어요'); },
+    async elder(f) {
+      const row = { name: f.name.value.trim(), birth_year: f.birth_year.value ? +f.birth_year.value : null, grade: f.grade.value, note: f.note.value.trim() };
+      const id = st.modal.id; st.modal = null;
+      await run(() => (id ? API.updateElder(id, row) : API.addElder(row)), '저장했어요');
+    },
+    async med(f) {
+      const days = WD.map((_, i) => (f['d' + i].checked ? i : '')).join('');
+      if (!days) { toast('요일을 하나 이상 골라주세요'); return; }
+      if (f.end_date.value && f.end_date.value < f.start_date.value) { toast('종료일이 시작일보다 빨라요'); return; }
+      const row = { name: f.name.value.trim(), dose: f.dose.value.trim(), time: f.time.value, days, start_date: f.start_date.value, end_date: f.end_date.value || null, note: f.note.value.trim() };
+      const { id, elderId } = st.modal; st.modal = null;
+      await run(() => (id ? API.updateMed(id, row) : API.addMed({ ...row, elder_id: elderId })), '저장했어요');
+    },
+    async dose(f) {
+      const { medId, date } = st.modal, log = logOf(medId, date);
+      const status = st.modal.pick || log?.status || 'refused', note = f.note.value.trim();
+      st.modal = null;
+      await run(() => (log ? API.undoDose(log.id).then(() => API.logDose({ med_id: medId, date, status, note })) : API.logDose({ med_id: medId, date, status, note })), '기록했어요');
+    },
+    async req(f) {
+      const row = { elder_id: f.elder_id.value, kind: f.kind.value, content: f.content.value.trim() };
+      st.modal = null; st.reqTab = 'pending';
+      await run(() => API.addRequest(row), '센터에 보냈어요');
+    },
+  };
+  function resetView() { Object.assign(st, { tab: 'today', view: null, modal: null, date: today(), month: today().slice(0, 7), recDay: null, search: '', authErr: '', logs: new Map(), months: new Set() }); reindex(); }
+
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-action]');
+    if (!b || !$app.contains(b)) return;
+    const fn = actions[b.dataset.action];
+    if (!fn) return;
+    ev.preventDefault();
+    try { const r = await fn(b); if (r !== false) render(); }
+    catch (e) { toast(e.message); }
+  });
+  document.addEventListener('submit', async (ev) => {
+    const f = ev.target.closest('form[data-form]');
+    if (!f) return;
+    ev.preventDefault();
+    const fn = forms[f.dataset.form];
+    if (!fn) return;
+    const auth = f.dataset.form === 'login' || f.dataset.form === 'signup';
+    if (auth) { st.busy = true; st.authErr = ''; }
+    try { await fn(f); }
+    catch (e) { if (auth) st.authErr = e.message; else toast(e.message); }
+    st.busy = false; render();
+  });
+  document.addEventListener('input', (ev) => {
+    if (ev.target.dataset.input === 'search') { st.search = ev.target.value; render(); }
+  });
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && st.modal) { st.modal = null; render(); } });
+
+  // 다른 직원이 기록한 것도 보이게: 화면이 켜져 있으면 20초마다, 다시 볼 때마다 새로 불러옴
+  setInterval(() => { if (st.me && !st.modal && document.visibilityState === 'visible') refresh(true); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (st.me && document.visibilityState === 'visible') refresh(true); });
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  (async () => { await refresh(true); st.booting = false; render(); })();
+})();

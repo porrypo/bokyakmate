@@ -1,0 +1,315 @@
+// =============================================================
+//  store.js — 데이터 주고받는 부분
+//  화면(app.js)은 여기 있는 API 함수만 불러 써요.
+//  - 실제 모드: Supabase (config.js에 주소·키가 있을 때)
+//  - 체험 모드: 이 브라우저(localStorage)에 저장. 서버 규칙을 흉내 내서 보호자/센터가 보는 범위가 같아요.
+// =============================================================
+(function () {
+  const cfg = window.BOKYAK_CONFIG || {};
+  const LIVE = !!(cfg.url && cfg.anonKey && window.supabase);
+  const toEmail = (u) => `${u.trim().toLowerCase()}@bokyakmate.local`;
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+  const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const genCode = (n) => Array.from({ length: n }, () => CODE_CHARS[Math.floor(Math.random() * 32)]).join('');
+
+  // 에러 문구를 알아듣기 쉽게
+  function niceError(e) {
+    const m = (e && (e.message || e.error_description || e.msg)) || String(e);
+    if (/Invalid login credentials/i.test(m)) return '아이디 또는 비밀번호가 맞지 않아요';
+    if (/already registered|already exists|profiles_username_key|duplicate key.*username/i.test(m)) return '이미 있는 아이디예요';
+    if (/Database error saving new user/i.test(m)) return '이미 있는 아이디이거나 입력값이 올바르지 않아요';
+    if (/dose_logs_med_id_date_key|duplicate key.*med_id/i.test(m) || e?.code === '23505') return 'DUP';
+    if (/Password should be at least/i.test(m)) return '비밀번호는 6자 이상이어야 해요';
+    if (/Failed to fetch|NetworkError/i.test(m)) return '인터넷 연결을 확인해주세요';
+    return m;
+  }
+
+  // ---------------------------------------------------------
+  //  실제 모드: Supabase
+  // ---------------------------------------------------------
+  function liveAdapter() {
+    const sb = window.supabase.createClient(cfg.url, cfg.anonKey, {
+      auth: { persistSession: true, autoRefreshToken: true, storage: window.localStorage },
+    });
+    const must = ({ data, error }) => { if (error) throw error; return data; };
+    return {
+      async signUp({ username, password, name, role }) {
+        must(await sb.auth.signUp({ email: toEmail(username), password, options: { data: { username: username.trim().toLowerCase(), name: name.trim(), role } } }));
+      },
+      async signIn(username, password) { must(await sb.auth.signInWithPassword({ email: toEmail(username), password })); },
+      async signOut() { await sb.auth.signOut(); },
+      async uid() { const { data } = await sb.auth.getSession(); return data.session?.user?.id || null; },
+      async select(table, q = {}) {
+        let r = sb.from(table).select('*');
+        for (const [k, v] of Object.entries(q.eq || {})) r = r.eq(k, v);
+        for (const [k, v] of Object.entries(q.gte || {})) r = r.gte(k, v);
+        for (const [k, v] of Object.entries(q.lte || {})) r = r.lte(k, v);
+        if (q.order) r = r.order(q.order, { ascending: !q.desc });
+        return must(await r.limit(5000));
+      },
+      async insert(table, row) { return must(await sb.from(table).insert(row).select().single()); },
+      async update(table, match, patch) {
+        let r = sb.from(table).update(patch);
+        for (const [k, v] of Object.entries(match)) r = r.eq(k, v);
+        return must(await r.select());
+      },
+      async remove(table, match) {
+        let r = sb.from(table).delete();
+        for (const [k, v] of Object.entries(match)) r = r.eq(k, v);
+        must(await r);
+      },
+      async rpc(name, args) { return must(await sb.rpc(name, args)); },
+    };
+  }
+
+  // ---------------------------------------------------------
+  //  체험 모드: 브라우저 저장소
+  // ---------------------------------------------------------
+  function demoAdapter() {
+    const KEY = 'bokyak_demo_v1', SKEY = 'bokyak_demo_session';
+    let db = null;
+    const load = () => {
+      if (db) return db;
+      try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
+      if (!db || !db.profiles) { db = seed(); save(); }
+      return db;
+    };
+    const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
+    const session = () => { try { return localStorage.getItem(SKEY); } catch { return null; } };
+    const setSession = (v) => { try { v ? localStorage.setItem(SKEY, v) : localStorage.removeItem(SKEY); } catch {} };
+    const me = () => load().profiles.find((p) => p.id === session()) || null;
+    const myCenter = () => { const m = me(); return m && m.role === 'center' && m.approved ? m.center_id : null; };
+    const myElder = (e) => load().guardian_links.some((l) => l.guardian_id === session() && l.elder_id === e);
+    const elderCenter = (e) => load().elders.find((x) => x.id === e)?.center_id;
+    const err = (m) => { throw new Error(m); };
+
+    // 서버 규칙(RLS) 흉내: 누가 어떤 줄을 볼 수 있나
+    const canSee = {
+      centers: (r) => r.id === me()?.center_id || load().guardian_links.some((l) => l.guardian_id === session() && elderCenter(l.elder_id) === r.id),
+      profiles: (r) => r.id === session() || (r.center_id && r.center_id === myCenter()),
+      elders: (r) => r.center_id === myCenter() || myElder(r.id),
+      guardian_links: (r) => r.guardian_id === session() || elderCenter(r.elder_id) === myCenter(),
+      meds: (r) => r.center_id === myCenter() || myElder(r.elder_id),
+      dose_logs: (r) => r.center_id === myCenter() || myElder(r.elder_id),
+      requests: (r) => r.center_id === myCenter() || r.guardian_id === session(),
+    };
+    const canWrite = {
+      elders: (r) => r.center_id === myCenter(),
+      meds: (r) => r.center_id === myCenter(),
+      dose_logs: (r) => r.center_id === myCenter(),
+      requests: (r) => r.center_id === myCenter(),
+      profiles: (r) => r.id === session(),
+      centers: (r) => r.id === myCenter() && me()?.is_admin,
+      guardian_links: (r) => r.guardian_id === session() || elderCenter(r.elder_id) === myCenter(),
+    };
+    const nowIso = () => new Date().toISOString();
+    const pub = (p) => { const { password, ...rest } = p; return rest; };
+
+    function fill(table, row, isInsert) {
+      const m = me();
+      if (table === 'elders' && isInsert) { row.center_id = myCenter(); row.invite_code = genCode(8); row.active = row.active ?? true; row.created_at = nowIso(); }
+      if (table === 'meds') { row.center_id = elderCenter(row.elder_id); if (isInsert) { row.active = row.active ?? true; row.created_at = nowIso(); } }
+      if (table === 'dose_logs') {
+        const med = load().meds.find((x) => x.id === row.med_id);
+        if (med) { row.elder_id = med.elder_id; row.center_id = med.center_id; }
+        row.given_by = m.id; row.given_by_name = m.name; row.given_at = nowIso();
+      }
+      if (table === 'requests') {
+        if (isInsert) {
+          Object.assign(row, { guardian_id: m.id, guardian_name: m.name, center_id: elderCenter(row.elder_id), status: 'pending', reply: '', handled_at: null, handled_by_name: '', created_at: nowIso() });
+          if (!myElder(row.elder_id)) err('권한이 없어요');
+        } else { row.handled_by_name = m.name; row.handled_at = nowIso(); }
+      }
+      return row;
+    }
+    const matches = (r, q) => Object.entries(q || {}).every(([k, v]) => r[k] === v);
+
+    return {
+      async signUp({ username, password, name, role }) {
+        const u = username.trim().toLowerCase();
+        if (!/^[a-z0-9_]{4,16}$/.test(u)) err('아이디는 영어 소문자·숫자 4~16자예요');
+        if (password.length < 6) err('비밀번호는 6자 이상이어야 해요');
+        if (load().profiles.some((p) => p.username === u)) err('이미 있는 아이디예요');
+        const p = { id: uid(), username: u, password, name: name.trim(), role, center_id: null, approved: false, is_admin: false, created_at: nowIso() };
+        db.profiles.push(p); save(); setSession(p.id);
+      },
+      async signIn(username, password) {
+        const p = load().profiles.find((x) => x.username === username.trim().toLowerCase() && x.password === password);
+        if (!p) err('아이디 또는 비밀번호가 맞지 않아요');
+        setSession(p.id);
+      },
+      async signOut() { setSession(null); },
+      async uid() { return me() ? session() : null; },
+      async select(table, q = {}) {
+        let rows = load()[table].filter(canSee[table]).filter((r) => matches(r, q.eq));
+        for (const [k, v] of Object.entries(q.gte || {})) rows = rows.filter((r) => r[k] >= v);
+        for (const [k, v] of Object.entries(q.lte || {})) rows = rows.filter((r) => r[k] <= v);
+        if (q.order) rows.sort((a, b) => (a[q.order] < b[q.order] ? -1 : a[q.order] > b[q.order] ? 1 : 0) * (q.desc ? -1 : 1));
+        return JSON.parse(JSON.stringify(table === 'profiles' ? rows.map(pub) : rows));
+      },
+      async insert(table, row) {
+        load();
+        const r = fill(table, { id: uid(), ...row }, true);
+        if (table === 'requests' ? false : !canWrite[table](r)) err('권한이 없어요');
+        if (table === 'dose_logs' && db.dose_logs.some((x) => x.med_id === r.med_id && x.date === r.date)) throw Object.assign(new Error('duplicate key dose_logs_med_id_date_key'), { code: '23505' });
+        db[table].push(r); save();
+        return JSON.parse(JSON.stringify(r));
+      },
+      async update(table, match, patch) {
+        const out = [];
+        for (const r of load()[table]) {
+          if (!matches(r, match) || !canSee[table](r) || !canWrite[table](r)) continue;
+          Object.assign(r, patch); fill(table, r, false); out.push(r);
+        }
+        save();
+        return JSON.parse(JSON.stringify(out.map((r) => (table === 'profiles' ? pub(r) : r))));
+      },
+      async remove(table, match) {
+        load();
+        db[table] = db[table].filter((r) => !(matches(r, match) && canSee[table](r) && canWrite[table](r)));
+        if (table === 'meds') db.dose_logs = db.dose_logs.filter((l) => db.meds.some((m) => m.id === l.med_id));
+        if (table === 'elders') for (const t of ['meds', 'dose_logs', 'guardian_links', 'requests']) db[t] = db[t].filter((r) => db.elders.some((e) => e.id === r.elder_id));
+        save();
+      },
+      async rpc(name, a) {
+        const m = me(); load();
+        if (name === 'create_center') {
+          if (m.role !== 'center' || m.center_id) err('센터 직원 계정만 센터를 만들 수 있어요');
+          const c = { id: uid(), name: a.p_name.trim(), code: genCode(6), created_at: nowIso() };
+          db.centers.push(c); Object.assign(m, { center_id: c.id, approved: true, is_admin: true });
+        } else if (name === 'join_center') {
+          if (m.role !== 'center' || m.center_id) err('센터 직원 계정만 참여할 수 있어요');
+          const c = db.centers.find((x) => x.code === a.p_code.trim().toUpperCase());
+          if (!c) err('센터 코드를 다시 확인해주세요');
+          Object.assign(m, { center_id: c.id, approved: false, is_admin: false });
+        } else if (name === 'cancel_join') {
+          if (!m.approved) m.center_id = null;
+        } else if (name === 'approve_staff') {
+          if (!(m.is_admin && m.approved)) err('관리자만 할 수 있어요');
+          const p = db.profiles.find((x) => x.id === a.p_id && x.center_id === m.center_id);
+          if (p && p.id !== m.id) { if (a.p_ok) p.approved = true; else Object.assign(p, { center_id: null, approved: false, is_admin: false }); }
+        } else if (name === 'link_elder') {
+          if (m.role !== 'guardian') err('보호자 계정만 연결할 수 있어요');
+          const e = db.elders.find((x) => x.invite_code === a.p_code.trim().toUpperCase() && x.active);
+          if (!e) err('연결 코드를 다시 확인해주세요');
+          const ex = db.guardian_links.find((l) => l.guardian_id === m.id && l.elder_id === e.id);
+          if (ex) ex.relation = a.p_relation || '';
+          else db.guardian_links.push({ guardian_id: m.id, elder_id: e.id, guardian_name: m.name, relation: (a.p_relation || '').slice(0, 10), created_at: nowIso() });
+        } else if (name === 'new_invite_code') {
+          const e = db.elders.find((x) => x.id === a.p_elder && x.center_id === myCenter());
+          if (!e) err('권한이 없어요');
+          e.invite_code = genCode(8);
+        }
+        save();
+        return null;
+      },
+      reset() { db = seed(); save(); setSession(null); },
+    };
+  }
+
+  // 체험 모드 처음 데이터
+  function seed() {
+    const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const start = new Date(today); start.setDate(start.getDate() - 45);
+    const C = uid();
+    const staff = { id: uid(), username: 'demo_center', password: '123456', name: '김요양', role: 'center', center_id: C, approved: true, is_admin: true, created_at: start.toISOString() };
+    const staff2 = { id: uid(), username: 'demo_staff', password: '123456', name: '이복지', role: 'center', center_id: C, approved: true, is_admin: false, created_at: start.toISOString() };
+    const fam = { id: uid(), username: 'demo_family', password: '123456', name: '박보호', role: 'guardian', center_id: null, approved: false, is_admin: false, created_at: start.toISOString() };
+    const E = [
+      ['이순자', 1942, '3등급', '삼킴이 느려 물과 함께 천천히'],
+      ['김영수', 1938, '4등급', ''],
+      ['박말순', 1945, '인지지원등급', '약 드실 때 옆에서 확인 필요'],
+      ['최덕배', 1940, '5등급', ''],
+      ['정옥희', 1944, '4등급', '화·목은 오후에 병원 진료'],
+    ].map(([name, birth_year, grade, note]) => ({ id: uid(), center_id: C, name, birth_year, grade, note, invite_code: genCode(8), active: true, created_at: start.toISOString() }));
+    const M = [];
+    // 체험용: 오늘이 주말이어도 화면이 비지 않게 오늘 요일을 넣어 둠
+    const wdToday = String(today.getDay());
+    const withToday = (days) => (days.includes(wdToday) ? days : [...days, wdToday].sort().join(''));
+    const med = (e, name, dose, time, note = '', days = '12345') => M.push({ id: uid(), center_id: C, elder_id: E[e].id, name, dose, time, days: withToday(days), start_date: ymd(start), end_date: null, note, active: true, created_at: start.toISOString() });
+    med(0, '점심 봉지약 (혈압·당뇨)', '1포', '12:30', '식후 30분');
+    med(0, '칼슘·비타민D', '1정', '15:00', '간식 후');
+    med(1, '점심 봉지약 (혈압)', '1포', '12:30', '식후 30분');
+    med(2, '점심 봉지약', '1포', '12:30', '식후');
+    med(2, '관절약', '1정', '17:30', '저녁 식후', '135');
+    med(3, '아스피린 100mg', '1정', '10:00', '도착 후 물과 함께');
+    med(3, '점심 봉지약 (당뇨)', '1포', '12:30', '식후 30분');
+    med(4, '점심 봉지약 (혈압)', '1포', '12:30', '식후 30분', '135');
+    const L = [];
+    const rnd = (() => { let s = 7; return () => (s = (s * 9301 + 49297) % 233280) / 233280; })();
+    for (let d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
+      const day = ymd(d), isToday = day === ymd(today);
+      for (const m of M) {
+        if (!m.days.includes(String(d.getDay()))) continue;
+        if (isToday && m.time >= '12:00') continue; // 오늘은 오전 약까지만 드린 상태로 시작
+        const r = rnd();
+        if (r < 0.04) continue; // 가끔 기록 빠짐 (누락)
+        const status = r < 0.09 ? 'refused' : r < 0.12 ? 'held' : 'given';
+        const by = rnd() < 0.6 ? staff : staff2;
+        const at = new Date(d); const [h, mi] = m.time.split(':').map(Number); at.setHours(h, mi + Math.floor(rnd() * 20));
+        L.push({ id: uid(), center_id: C, elder_id: m.elder_id, med_id: m.id, date: day, status, note: status === 'refused' ? '드시기 싫다고 하심' : status === 'held' ? '병원 진료로 조퇴' : '', given_by: by.id, given_by_name: by.name, given_at: at.toISOString() });
+      }
+    }
+    const R = [{ id: uid(), center_id: C, elder_id: E[0].id, guardian_id: fam.id, guardian_name: fam.name, kind: 'change', content: '어제 병원에서 혈압약 용량이 바뀌었어요. 새 약봉투는 다음 주 월요일부터 가방에 넣어 보낼게요.', status: 'pending', reply: '', handled_by_name: '', handled_at: null, created_at: new Date(Date.now() - 3 * 3600e3).toISOString() }];
+    return {
+      centers: [{ id: C, name: '햇살 주야간보호센터', code: 'HAES24', created_at: start.toISOString() }],
+      profiles: [staff, staff2, fam],
+      elders: E,
+      guardian_links: [{ guardian_id: fam.id, elder_id: E[0].id, guardian_name: fam.name, relation: '딸', created_at: start.toISOString() }],
+      meds: M, dose_logs: L, requests: R,
+    };
+  }
+
+  // ---------------------------------------------------------
+  //  화면에서 쓰는 함수
+  // ---------------------------------------------------------
+  const db = LIVE ? liveAdapter() : demoAdapter();
+  const wrap = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { throw new Error(niceError(e)); } };
+
+  const API = {
+    mode: LIVE ? 'live' : 'demo',
+    signUp: wrap((f) => db.signUp(f)),
+    signIn: wrap((u, p) => db.signIn(u, p)),
+    signOut: wrap(() => db.signOut()),
+    async me() {
+      const id = await db.uid();
+      if (!id) return null;
+      const rows = await db.select('profiles', { eq: { id } });
+      return rows[0] || null;
+    },
+    // 로그인한 사람이 볼 수 있는 것 전부 (기록은 따로)
+    loadAll: wrap(async () => {
+      const [centers, profiles, elders, links, meds, requests] = await Promise.all([
+        db.select('centers'), db.select('profiles'), db.select('elders', { order: 'name' }),
+        db.select('guardian_links'), db.select('meds', { order: 'time' }), db.select('requests', { order: 'created_at', desc: true }),
+      ]);
+      return { centers, profiles, elders, links, meds, requests };
+    }),
+    loadLogs: wrap((from, to) => db.select('dose_logs', { gte: { date: from }, lte: { date: to } })),
+
+    createCenter: wrap((name) => db.rpc('create_center', { p_name: name })),
+    joinCenter: wrap((code) => db.rpc('join_center', { p_code: code })),
+    cancelJoin: wrap(() => db.rpc('cancel_join', {})),
+    approveStaff: wrap((id, ok) => db.rpc('approve_staff', { p_id: id, p_ok: ok })),
+    linkElder: wrap((code, relation) => db.rpc('link_elder', { p_code: code, p_relation: relation })),
+    newInviteCode: wrap((elderId) => db.rpc('new_invite_code', { p_elder: elderId })),
+    unlink: wrap((guardianId, elderId) => db.remove('guardian_links', { guardian_id: guardianId, elder_id: elderId })),
+
+    addElder: wrap((row) => db.insert('elders', row)),
+    updateElder: wrap((id, patch) => db.update('elders', { id }, patch)),
+    deleteElder: wrap((id) => db.remove('elders', { id })),
+    addMed: wrap((row) => db.insert('meds', row)),
+    updateMed: wrap((id, patch) => db.update('meds', { id }, patch)),
+    deleteMed: wrap((id) => db.remove('meds', { id })),
+    logDose: wrap((row) => db.insert('dose_logs', row)),
+    undoDose: wrap((id) => db.remove('dose_logs', { id })),
+    addRequest: wrap((row) => db.insert('requests', row)),
+    handleRequest: wrap((id, patch) => db.update('requests', { id }, patch)),
+    deleteRequest: wrap((id) => db.remove('requests', { id })),
+    updateMyName: wrap((id, name) => db.update('profiles', { id }, { name })),
+    updateCenterName: wrap((id, name) => db.update('centers', { id }, { name })),
+    resetDemo() { if (!LIVE) db.reset(); },
+  };
+  window.API = API;
+})();
