@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>시연용 기기 QR</title>
+<style>
+  body { font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; margin: 24px; color: #26231E; background: #fff; }
+  h1 { font-size: 20px; font-weight: 500; margin: 0 0 4px; } h2 { font-size: 15px; font-weight: 500; margin: 26px 0 10px; }
+  p { color: #8A8377; font-size: 13px; margin: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .tag { border: 1px dashed #B9B2A5; border-radius: 10px; padding: 10px; text-align: center; font-size: 12px; break-inside: avoid; }
+  .tag img { width: 120px; height: 120px; image-rendering: pixelated; display: block; margin: 0 auto 6px; }
+  .tag b { display: block; font-size: 13px; font-weight: 600; }
+  @media print { body { margin: 10mm; } button { display: none; } }
+</style></head>
+<body>
+<h1>복약메이트 시연용 기기 QR</h1>
+<p>인쇄해서 잘라 쓰세요. 허브 QR은 앱 → 설정 → 기기 관리 → QR 찍기로 등록하고, 모듈 QR은 찍으면 어르신을 고를 수 있어요.</p>
+<button onclick="print()" style="margin-top:10px">인쇄</button>
+<h2>허브 (센터에 한 대)</h2><div class="grid" id="hubs"></div>
+<h2>모듈 (어르신 한 분당 하나)</h2><div class="grid" id="mods"></div>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script>
+  const HUBS = [['BM-HUB-0001', '2841'], ['BM-HUB-0002', '5937'], ['BM-HUB-0003', '1406'], ['BM-HUB-0004', '7720'], ['BM-HUB-0005', '3358']];
+  const img = (text) => { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createDataURL(6, 2); };
+  const tag = (text, title, sub) => `<div class="tag"><img src="${img(text)}" alt=""><b>${title}</b>${sub}</div>`;
+  document.getElementById('hubs').innerHTML = HUBS.map(([s, p]) => tag(`BOKYAK-HUB:${s}:${p}`, s, `PIN ${p}`)).join('');
+  document.getElementById('mods').innerHTML = Array.from({ length: 8 }, (_, i) => { const u = 'BM-M-' + String(i + 1).padStart(4, '0'); return tag('BOKYAK-MOD:' + u, u, '모듈'); }).join('');
+</script>
+</body></html>

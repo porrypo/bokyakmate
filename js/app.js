@@ -38,6 +38,14 @@
   const elderById = (id) => D().elders.find((e) => e.id === id);
   const medById = (id) => D().meds.find((m) => m.id === id);
   const myCenter = () => D().centers.find((c) => c.id === st.me?.center_id);
+  // 디스펜서 기기
+  const hubs = () => D().hubs || [];
+  const mods = () => D().modules || [];
+  const hubById = (id) => hubs().find((h) => h.id === id);
+  const modOfElder = (id) => mods().find((x) => x.elder_id === id);
+  const newMods = () => mods().filter((x) => x.attached && !x.elder_id);
+  const hubLabel = (x) => (x.attached && hubById(x.hub_id) ? `${esc(hubById(x.hub_id).name)} ${x.slot}번 자리` : '빠져 있음');
+  const DEMO_MODS = Array.from({ length: 8 }, (_, i) => `BM-M-${String(i + 1).padStart(4, '0')}`);
   let logIdx = new Map();
   const reindex = () => { logIdx = new Map([...st.logs.values()].map((l) => [`${l.med_id}|${l.date}`, l])); };
   const logOf = (medId, date) => logIdx.get(`${medId}|${date}`);
@@ -244,6 +252,8 @@
     let body;
     if (st.view?.type === 'elder') body = centerElder(st.view.id);
     else if (st.view?.type === 'record') body = recordView(st.view.id, true);
+    else if (st.view?.type === 'devices') body = devicesView();
+    else if (st.view?.type === 'sim') body = simView(st.view.id);
     else body = ({ today: centerToday, elders: centerElders, records: centerRecords, requests: requestsView, settings: centerSettings }[st.tab] || centerToday)();
     return demoBar() + body + tabbar([
       ['today', '오늘 복약', I.today], ['elders', '어르신', I.people], ['records', '기록', I.chart],
@@ -276,6 +286,7 @@
         <div><span>${d < t ? '기록 없음' : '시간 지남'}</span><b class="${late ? 'bad-t' : ''}">${late}</b></div>
       </div>
       <div class="progress"><div style="width:${items.length ? Math.round((done / items.length) * 100) : 0}%"></div></div>
+      ${d === t && newMods().length ? `<button class="card notice" data-action="open-devices"><span class="dot-live"></span><span class="grow">새 디스펜서 모듈 ${newMods().length}개가 꽂혔어요. 어느 어르신 것인지 골라주세요</span><span class="chev">›</span></button>` : ''}
       ${late ? `<div class="alert">⚠️ ${d < t ? '기록이 빠진 약' : '시간이 지났는데 아직 안 드린 약'} <b>${late}건</b>이 있어요</div>` : ''}
       <div class="seg mini">
         <button class="${st.filter === 'all' ? 'on' : ''}" data-action="filter" data-f="all">전체</button>
@@ -357,6 +368,12 @@
       <div class="section-head"><h3>센터에서 드리는 약</h3><button class="btn sm primary" data-action="med-form" data-elder="${id}">+ 약 추가</button></div>
       <div class="card list">${meds.filter((m) => m.active).map(medRow).join('') || '<div class="empty">등록된 약이 없어요</div>'}</div>
       ${meds.some((m) => !m.active) ? `<div class="label pad">중단한 약</div><div class="card list dim">${meds.filter((m) => !m.active).map(medRow).join('')}</div>` : ''}
+
+      <div class="section-head"><h3>약 디스펜서</h3></div>
+      <div class="card">${(() => { const x = modOfElder(id); return x
+        ? `<div class="list-row flat"><span class="dot-live ${x.attached ? '' : 'off'}"></span><div class="grow"><div class="name">모듈 ${esc(x.uid)}</div><div class="sub">${hubLabel(x)}</div></div>
+          <button class="btn sm ghost" data-action="open-devices">기기 관리</button><button class="btn sm danger-ghost" data-action="mod-unassign" data-uid="${esc(x.uid)}">연결 해제</button></div>`
+        : `<div class="list-row flat"><div class="grow"><div class="name">연결된 모듈이 없어요</div><div class="sub">허브에 모듈을 꽂거나 모듈 QR을 찍으면 연결돼요</div></div><button class="btn sm ghost" data-action="open-devices">기기 관리</button></div>`; })()}</div>
 
       <div class="section-head"><h3>보호자 연결</h3></div>
       <div class="card">
@@ -482,6 +499,8 @@
         <div class="grow"><div class="code sm">${esc(v.code)}</div><div class="sub">${v.used_at ? `${esc(v.used_by_name)} 님이 사용함` : '아직 안 씀 · 1회용 · 쓰면 바로 승인'}</div></div>
         ${v.used_at ? '' : `<button class="btn sm ghost" data-action="copy" data-text="${esc(v.code)}">복사</button><button class="btn sm danger-ghost" data-action="del-invite" data-code="${esc(v.code)}">삭제</button>`}
       </div>`).join('') || '<div class="empty small">새 직원에게 줄 1회용 코드를 만들어 보세요</div>'}</div>` : ''}
+      <h3 class="section-title">약 디스펜서</h3>
+      <button class="card list-row" data-action="open-devices"><div class="grow"><div class="name">기기 관리</div><div class="sub">허브 ${hubs().length}대 · 모듈 ${mods().filter((x) => x.attached).length}개 꽂힘${newMods().length ? ` · <span class="bad-t">새 모듈 ${newMods().length}개</span>` : ''}</div></div><span class="chev">›</span></button>
       <h3 class="section-title">직원</h3>
       <div class="card list">${staff.map((p) => `<div class="list-row">${av(p.name)}
         <div class="grow"><div class="name">${esc(p.name)} ${p.is_admin ? '<span class="tag">관리자</span>' : ''} ${p.id === st.me.id ? '<span class="muted small">(나)</span>' : ''}</div><div class="sub">@${esc(p.username)}${p.approved ? '' : ' · 승인 대기'}</div></div>
@@ -491,6 +510,58 @@
       ${myInfo()}
     </main>`;
   }
+  // ---------- 약 디스펜서 기기 관리 ----------
+  function devicesView() {
+    const fresh = newMods();
+    const ago = (iso) => (iso ? `마지막 신호 ${fmtAgo(iso)}` : '아직 신호 없음');
+    const slotCell = (h, n) => {
+      const x = mods().find((y) => y.attached && y.hub_id === h.id && y.slot === n);
+      const e = x && elderById(x.elder_id);
+      return `<div class="slot-cell ${x ? (e ? 'on' : 'new') : ''}"><span class="slot-n">${n}</span>${x ? `<b>${e ? esc(e.name) : '연결 필요'}</b><span class="muted">${esc(x.uid.slice(-4))}</span>` : '<span class="muted">비어 있음</span>'}</div>`;
+    };
+    const idle = mods().filter((x) => x.elder_id && !x.attached);
+    return `${topbar('약 디스펜서', { back: true, right: '<button class="btn sm ghost" data-action="scan">QR 찍기</button>' })}
+    <main class="page">
+      <p class="page-sub">허브를 센터에 등록하고, 모듈을 하나씩 꽂으면 어르신이 한 분씩 연결돼요.</p>
+      ${fresh.length ? `<h3 class="section-title">새로 꽂힌 모듈</h3>
+      <div class="card list">${fresh.map((x) => `<div class="list-row"><span class="dot-live"></span><div class="grow"><div class="name">모듈 ${esc(x.uid)}</div><div class="sub">${hubLabel(x)}</div></div>
+        <button class="btn sm primary" data-action="mod-assign" data-uid="${esc(x.uid)}">어르신 고르기</button></div>`).join('')}</div>` : ''}
+      <div class="section-head"><h3>허브</h3><button class="btn sm primary" data-action="hub-form">+ 허브 등록</button></div>
+      ${hubs().map((h) => `<div class="card hub">
+        <div class="row"><div class="grow"><div class="name">${esc(h.name)}</div><div class="sub">${esc(h.serial)} · ${ago(h.last_seen)}</div></div>
+          <button class="btn sm ghost" data-action="open-sim" data-id="${h.id}">가상으로 꽂아보기</button></div>
+        <div class="slot-grid">${Array.from({ length: h.slots || 8 }, (_, i) => slotCell(h, i + 1)).join('')}</div>
+        ${st.me.is_admin ? `<div class="row end"><button class="link small" data-action="hub-remove" data-id="${h.id}">등록 해제</button></div>` : ''}
+      </div>`).join('') || '<div class="card empty">아직 등록된 허브가 없어요. 허브 뒷면 QR을 찍거나 일련번호를 입력하세요</div>'}
+      ${idle.length ? `<h3 class="section-title">빠져 있는 모듈</h3>
+      <div class="card list">${idle.map((x) => `<div class="list-row"><span class="dot-live off"></span><div class="grow"><div class="name">${esc(elderById(x.elder_id)?.name)}</div><div class="sub">모듈 ${esc(x.uid)} · 다시 꽂으면 자동으로 이어져요</div></div>
+        <button class="btn sm ghost" data-action="mod-assign" data-uid="${esc(x.uid)}">바꾸기</button></div>`).join('')}</div>` : ''}
+      <a class="link small center-block" href="qr.html" target="_blank" rel="noopener">시연용 QR 인쇄하기</a>
+    </main>`;
+  }
+  // 가상 디스펜서: 진짜 허브가 하는 일(꽂힌 모듈 목록 보내기)을 화면에서 흉내
+  function simView(hubId) {
+    const h = hubById(hubId);
+    if (!h) { st.view = { type: 'devices' }; return devicesView(); }
+    const on = mods().filter((x) => x.attached && x.hub_id === h.id);
+    const used = new Set(mods().filter((x) => x.attached).map((x) => x.uid));
+    const pool = DEMO_MODS.filter((u) => !used.has(u));
+    const t = today(), now = new Date(), nowM = now.getHours() * 60 + now.getMinutes();
+    const lit = (x) => x.elder_id && dueOn(t, x.elder_id).some((m) => { const [hh, mm] = m.time.split(':').map(Number); return !logOf(m.id, t) && hh * 60 + mm <= nowM + 30; });
+    return `${topbar('가상 디스펜서', { back: true })}
+    <main class="page">
+      <p class="page-sub">${esc(h.name)} (${esc(h.serial)}). 아래 모듈을 누르면 빈 자리에 꽂히고, 꽂힌 모듈을 누르면 빠져요. 진짜 기기 없이 연결 과정을 보여주는 화면이에요.</p>
+      <div class="rack">${Array.from({ length: h.slots || 8 }, (_, i) => {
+        const x = on.find((y) => y.slot === i + 1), e = x && elderById(x.elder_id);
+        return x ? `<button class="rack-mod ${e ? '' : 'new'}" data-action="sim-out" data-uid="${esc(x.uid)}"><span class="led ${lit(x) ? 'on' : ''}"></span><span class="roll"></span><b>${e ? esc(e.name) : '?'}</b><span class="muted">${esc(x.uid.slice(-4))}</span></button>`
+          : `<div class="rack-empty"><span>${i + 1}</span></div>`;
+      }).join('')}</div>
+      <div class="legend-row"><span class="led on"></span> 지금 드릴 약이 남은 어르신 모듈</div>
+      <h3 class="section-title">모듈 상자 (아직 안 꽂은 모듈)</h3>
+      <div class="chips wrap">${pool.map((u) => `<button class="chipbtn" data-action="sim-in" data-hub="${h.id}" data-uid="${u}">${u}</button>`).join('') || '<span class="muted">모듈을 다 꽂았어요</span>'}</div>
+    </main>`;
+  }
+
   const myInfo = () => `<h3 class="section-title">내 정보</h3>
       <div class="card">
         <form class="row gap" data-form="my-name"><input name="name" value="${esc(st.me.name)}" maxlength="20" required><button class="btn sm ghost">저장</button></form>
@@ -656,6 +727,24 @@
         <button class="btn primary big full" data-action="bulk-go" ${ok.length ? '' : 'disabled'}>${ok.length ? `어르신 ${names.size}명 · 약 ${meds}개 등록` : p.rows.length ? '새로 등록할 게 없어요' : '붙여넣으면 미리보기가 나와요'}</button>
         ${p.rows.some((r) => r.err) ? '<p class="hint">빨간 줄은 빼고 등록돼요</p>' : ''}
       </div>`;
+    } else if (m.type === 'hub') {
+      inner = `<h2>허브 등록</h2>
+      <p class="page-sub">허브 뒷면 QR을 찍거나, 스티커에 적힌 일련번호와 PIN을 입력하세요.</p>
+      <button type="button" class="btn outline full" data-action="scan">카메라로 QR 찍기</button>
+      <form data-form="hub" class="fields">
+        <label class="field"><span>일련번호</span><input name="serial" value="${esc(m.serial || '')}" placeholder="BM-HUB-0001" maxlength="20" required autocapitalize="characters"></label>
+        <label class="field"><span>기기 PIN</span><input name="secret" value="${esc(m.secret || '')}" inputmode="numeric" maxlength="8" placeholder="4자리" required></label>
+        <label class="field"><span>이름 (어디 둘 건지)</span><input name="name" value="${esc(m.name || `디스펜서 ${hubs().length + 1}`)}" maxlength="20"></label>
+        <button class="btn primary big full">등록</button>
+      </form>`;
+    } else if (m.type === 'mod') {
+      const x = mods().find((y) => y.uid === m.uid);
+      const list = D().elders.filter((e) => e.active);
+      inner = `<h2>모듈 ${esc(m.uid)}</h2>
+      <p class="page-sub">${x ? hubLabel(x) + ' · ' : ''}어느 어르신 약통인가요?</p>
+      <div class="card list pick-list">${list.map((e) => { const o = modOfElder(e.id); return `<button class="list-row ${x?.elder_id === e.id ? 'sel' : ''}" data-action="mod-pick" data-uid="${esc(m.uid)}" data-id="${e.id}">${av(e.name)}
+        <div class="grow"><div class="name">${esc(e.name)}</div><div class="sub">${o && o.uid !== m.uid ? `지금 모듈 ${esc(o.uid)} 쓰는 중 → 이걸로 바뀜` : esc(e.grade || '')}</div></div>${x?.elder_id === e.id ? '<span class="st ok">연결됨</span>' : ''}</button>`; }).join('') || '<div class="empty small">먼저 어르신을 등록해주세요</div>'}</div>
+      ${x?.elder_id ? `<button type="button" class="btn danger-ghost full" data-action="mod-unassign" data-uid="${esc(m.uid)}">연결 해제</button>` : ''}`;
     } else if (m.type === 'handle') {
       const r = D().requests.find((x) => x.id === m.id);
       inner = `<h2>요청 처리</h2><div class="card soft"><span class="tag">${KIND[r.kind]}</span> ${esc(elderById(r.elder_id)?.name)} 어르신<p class="req-text">${esc(r.content)}</p></div>
@@ -741,6 +830,62 @@
   }
 
   // =========================================================
+  //  QR 찍기 (화면을 다시 그려도 카메라가 안 꺼지게 #app 바깥에 띄움)
+  // =========================================================
+  async function onScan(text) {
+    const t = (text || '').trim();
+    let m = t.match(/^BOKYAK-HUB:([A-Z0-9-]+):([0-9A-Za-z]+)$/i);
+    if (m) {
+      try { await API.registerHub(m[1], m[2], `디스펜서 ${hubs().filter((h) => h.serial !== m[1].toUpperCase()).length + 1}`); await refresh(true); st.modal = null; go({ view: { type: 'devices' } }); toast(`허브 ${m[1].toUpperCase()}를 등록했어요`); }
+      catch (e) { toast(e.message); }
+      return;
+    }
+    m = t.match(/^BOKYAK-MOD:([A-Z0-9-]+)$/i);
+    if (m) { st.modal = { type: 'mod', uid: m[1].toUpperCase() }; render(); return; }
+    toast('복약메이트 기기 QR이 아니에요');
+  }
+  let jsqrP;
+  const loadJsQR = () => (jsqrP ||= new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+    s.onload = () => ok(window.jsQR); s.onerror = () => { jsqrP = null; no(new Error('QR 읽기 도구를 못 불러왔어요')); };
+    document.head.appendChild(s);
+  }));
+  async function openScanner(cb) {
+    if (!navigator.mediaDevices?.getUserMedia) { toast('이 브라우저는 카메라를 못 써요. 번호를 직접 입력해주세요'); return; }
+    const box = document.createElement('div');
+    box.className = 'scan-wrap';
+    box.innerHTML = '<div class="scan-box"><video playsinline muted></video><div class="scan-frame"></div></div><p>허브 뒷면이나 모듈 옆면 QR을 네모 안에 맞춰주세요</p><button class="btn ghost">닫기</button>';
+    document.body.appendChild(box);
+    const video = box.querySelector('video'), canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let stream, done = false;
+    const close = () => { done = true; stream?.getTracks().forEach((x) => x.stop()); box.remove(); };
+    box.querySelector('button').onclick = close;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      if (done) return close();
+      video.srcObject = stream; await video.play();
+      const det = 'BarcodeDetector' in window ? new window.BarcodeDetector({ formats: ['qr_code'] }) : null;
+      const jsQR = det ? null : await loadJsQR();
+      const tick = async () => {
+        if (done) return;
+        if (video.readyState >= 2) {
+          let text = null;
+          if (det) { const r = await det.detect(video).catch(() => []); text = r[0]?.rawValue; }
+          else {
+            canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0);
+            text = jsQR(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height)?.data;
+          }
+          if (text) { close(); cb(text); return; }
+        }
+        setTimeout(tick, 150);
+      };
+      tick();
+    } catch (e) { close(); toast(/Permission|NotAllowed/i.test(e.name + e.message) ? '카메라 권한을 허용해주세요' : e.message || '카메라를 켤 수 없어요'); }
+  }
+
+  // =========================================================
   //  그리기
   // =========================================================
   function render() {
@@ -794,6 +939,36 @@
       if (msg) toast(msg);
       return false;
     },
+    'open-devices'() { go({ view: { type: 'devices' } }); return false; },
+    'open-sim'(b) { go({ view: { type: 'sim', id: b.dataset.id } }); return false; },
+    'hub-form'() { st.modal = { type: 'hub' }; },
+    'mod-assign'(b) { st.modal = { type: 'mod', uid: b.dataset.uid }; },
+    async 'mod-pick'(b) {
+      const uid = b.dataset.uid, e = elderById(b.dataset.id); st.modal = null;
+      await run(() => API.assignModule(uid, e.id), `${e.name} 어르신 모듈로 연결했어요`);
+      return false;
+    },
+    async 'mod-unassign'(b) { if (!confirm('이 모듈과 어르신 연결을 해제할까요?')) return false; st.modal = null; await run(() => API.assignModule(b.dataset.uid, null), '연결을 해제했어요'); return false; },
+    async 'hub-remove'(b) { if (!confirm('이 허브를 센터에서 등록 해제할까요? 모듈과 어르신 연결은 남아 있어요.')) return false; await run(() => API.removeHub(b.dataset.id), '등록 해제했어요'); return false; },
+    async 'sim-in'(b) {
+      const h = hubById(b.dataset.hub), uid = b.dataset.uid;
+      const on = mods().filter((x) => x.attached && x.hub_id === h.id);
+      const taken = new Set(on.map((x) => x.slot));
+      let slot = 1; while (taken.has(slot)) slot++;
+      if (slot > (h.slots || 8)) { toast('빈 자리가 없어요'); return false; }
+      await run(() => API.simHubReport(h.id, [...on.map((x) => ({ uid: x.uid, slot: x.slot })), { uid, slot }]));
+      const x = mods().find((y) => y.uid === uid);
+      if (x && !x.elder_id) { st.modal = { type: 'mod', uid }; render(); }
+      else if (x) toast(`${elderById(x.elder_id)?.name} 어르신 모듈이 ${slot}번 자리에 다시 꽂혔어요`);
+      return false;
+    },
+    async 'sim-out'(b) {
+      const x = mods().find((y) => y.uid === b.dataset.uid);
+      const on = mods().filter((y) => y.attached && y.hub_id === x.hub_id && y.uid !== x.uid);
+      await run(() => API.simHubReport(x.hub_id, on.map((y) => ({ uid: y.uid, slot: y.slot }))), '모듈을 뺐어요');
+      return false;
+    },
+    scan() { openScanner(onScan); return false; },
     async 'new-invite'() { await run(() => API.newStaffInvite(), '초대 코드를 만들었어요'); },
     async 'del-invite'(b) { await run(() => API.deleteInvite(b.dataset.code), '삭제했어요'); },
     async 'copy-guide'(b) {
@@ -844,6 +1019,11 @@
     async 'create-center'(f) { await run(() => API.createCenter(f.name.value.trim(), f.org_no.value.trim(), f.key.value.trim()), '센터를 등록했어요'); },
     async 'join-center'(f) { const v = f.code.value.trim(); await run(() => API.joinCenter(v), v.length === 8 ? '센터에 들어왔어요' : '참여 요청을 보냈어요'); },
     async 'link-elder'(f) { await run(() => API.linkElder(f.code.value, f.relation.value.trim()), '연결했어요'); },
+    async hub(f) {
+      const serial = f.serial.value.trim(), secret = f.secret.value.trim(), name = f.name.value.trim();
+      st.modal = null;
+      await run(() => API.registerHub(serial, secret, name), '허브를 등록했어요. 이제 모듈을 꽂아보세요');
+    },
     async 'center-name'(f) { await run(() => API.updateCenterName(st.me.center_id, f.name.value.trim()), '저장했어요'); },
     async 'my-name'(f) { await run(() => API.updateMyName(st.me.id, f.name.value.trim()), '저장했어요'); },
     async elder(f) {

@@ -73,6 +73,7 @@
       try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
       if (!db || !db.profiles) { db = seed(); save(); }
       db.staff_invites ||= []; db.activation_codes ||= seed().activation_codes;
+      if (!db.hubs) { const s0 = seed(); db.hubs = s0.hubs; db.hub_secrets = s0.hub_secrets; db.modules = s0.modules; }
       return db;
     };
     const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
@@ -94,6 +95,8 @@
       dose_logs: (r) => r.center_id === myCenter() || myElder(r.elder_id),
       requests: (r) => r.center_id === myCenter() || r.guardian_id === session(),
       staff_invites: (r) => r.center_id === myCenter() && me()?.is_admin,
+      hubs: (r) => !!r.center_id && r.center_id === myCenter(),
+      modules: (r) => !!r.center_id && r.center_id === myCenter(),
     };
     const canWrite = {
       elders: (r) => r.center_id === myCenter(),
@@ -171,6 +174,7 @@
         load();
         db[table] = db[table].filter((r) => !(matches(r, match) && canSee[table](r) && canWrite[table](r)));
         if (table === 'meds') db.dose_logs = db.dose_logs.filter((l) => db.meds.some((m) => m.id === l.med_id));
+        if (table === 'elders') for (const x of db.modules) if (!db.elders.some((e) => e.id === x.elder_id)) x.elder_id = null;
         if (table === 'elders') for (const t of ['meds', 'dose_logs', 'guardian_links', 'requests']) db[t] = db[t].filter((r) => db.elders.some((e) => e.id === r.elder_id));
         save();
       },
@@ -212,6 +216,40 @@
         } else if (name === 'new_staff_invite') {
           if (!(m.is_admin && m.approved)) err('관리자만 할 수 있어요');
           db.staff_invites.push({ code: genCode(8), center_id: m.center_id, created_by_name: m.name, used_by: null, used_by_name: '', used_at: null, created_at: nowIso() });
+        } else if (name === 'register_hub') {
+          if (!myCenter()) err('센터 직원만 등록할 수 있어요');
+          const sec = db.hub_secrets.find((x) => x.serial === (a.p_serial || '').trim().toUpperCase() && x.secret === (a.p_secret || '').trim());
+          const h = sec && db.hubs.find((x) => x.serial === sec.serial);
+          if (!h) err('일련번호나 기기 PIN을 다시 확인해주세요');
+          if (h.center_id && h.center_id !== myCenter()) err('다른 센터에 등록된 기기예요');
+          h.center_id = myCenter(); h.name = (a.p_name || '').trim() || h.name || '디스펜서';
+        } else if (name === 'remove_hub') {
+          const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
+          if (!h || !m.is_admin) err('관리자만 할 수 있어요');
+          for (const x of db.modules) if (x.hub_id === h.id) Object.assign(x, { attached: false, slot: null, hub_id: null });
+          Object.assign(h, { center_id: null, name: '' });
+        } else if (name === 'sim_hub_report') {
+          const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
+          if (!h) err('권한이 없어요');
+          h.last_seen = nowIso();
+          const list = (a.p_modules || []).map((x) => ({ uid: String(x.uid).trim().toUpperCase(), slot: x.slot }));
+          for (const x of db.modules) if (x.hub_id === h.id && !list.some((y) => y.uid === x.uid)) Object.assign(x, { attached: false, slot: null, hub_id: null });
+          for (const y of list) {
+            let x = db.modules.find((z) => z.uid === y.uid);
+            if (!x) { x = { uid: y.uid, center_id: h.center_id, elder_id: null, created_at: nowIso() }; db.modules.push(x); }
+            if (x.center_id !== h.center_id) x.elder_id = null;
+            Object.assign(x, { center_id: h.center_id, hub_id: h.id, slot: y.slot, attached: true, last_seen: nowIso() });
+          }
+        } else if (name === 'assign_module') {
+          if (!myCenter()) err('센터 직원만 할 수 있어요');
+          const v = (a.p_uid || '').trim().toUpperCase();
+          if (!/^[A-Z0-9-]{4,24}$/.test(v)) err('모듈 번호 형식이 아니에요');
+          let x = db.modules.find((z) => z.uid === v);
+          if (x && x.center_id && x.center_id !== myCenter()) err('다른 센터의 모듈이에요');
+          if (a.p_elder && elderCenter(a.p_elder) !== myCenter()) err('권한이 없어요');
+          if (a.p_elder) for (const z of db.modules) if (z.elder_id === a.p_elder && z.uid !== v) z.elder_id = null;
+          if (!x) { x = { uid: v, hub_id: null, slot: null, attached: false, last_seen: null, created_at: nowIso() }; db.modules.push(x); }
+          Object.assign(x, { center_id: myCenter(), elder_id: a.p_elder || null });
         } else if (name === 'new_invite_code') {
           const e = db.elders.find((x) => x.id === a.p_elder && x.center_id === myCenter());
           if (!e) err('권한이 없어요');
@@ -225,6 +263,7 @@
   }
 
   // 체험 모드 처음 데이터
+  const HUBS = [['BM-HUB-0001', '2841'], ['BM-HUB-0002', '5937'], ['BM-HUB-0003', '1406'], ['BM-HUB-0004', '7720'], ['BM-HUB-0005', '3358']];
   function seed() {
     const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -277,6 +316,9 @@
       elders: E,
       guardian_links: [{ guardian_id: fam.id, elder_id: E[0].id, guardian_name: fam.name, relation: '딸', created_at: start.toISOString() }],
       meds: M, dose_logs: L, requests: R,
+      hubs: HUBS.map(([serial]) => ({ id: uid(), serial, center_id: null, name: '', slots: 8, last_seen: null, created_at: start.toISOString() })),
+      hub_secrets: HUBS.map(([serial, secret]) => ({ serial, secret })),
+      modules: [],
     };
   }
 
@@ -299,12 +341,12 @@
     },
     // 로그인한 사람이 볼 수 있는 것 전부 (기록은 따로)
     loadAll: wrap(async () => {
-      const [centers, profiles, elders, links, meds, requests, invites] = await Promise.all([
+      const [centers, profiles, elders, links, meds, requests, invites, hubs, modules] = await Promise.all([
         db.select('centers'), db.select('profiles'), db.select('elders', { order: 'name' }),
         db.select('guardian_links'), db.select('meds', { order: 'time' }), db.select('requests', { order: 'created_at', desc: true }),
-        db.select('staff_invites'),
+        db.select('staff_invites'), db.select('hubs', { order: 'created_at' }), db.select('modules', { order: 'uid' }),
       ]);
-      return { centers, profiles, elders, links, meds, requests, invites };
+      return { centers, profiles, elders, links, meds, requests, invites, hubs, modules };
     }),
     loadLogs: wrap((from, to) => db.select('dose_logs', { gte: { date: from }, lte: { date: to } })),
 
@@ -316,6 +358,10 @@
     approveStaff: wrap((id, ok) => db.rpc('approve_staff', { p_id: id, p_ok: ok })),
     linkElder: wrap((code, relation) => db.rpc('link_elder', { p_code: code, p_relation: relation })),
     newInviteCode: wrap((elderId) => db.rpc('new_invite_code', { p_elder: elderId })),
+    registerHub: wrap((serial, secret, name) => db.rpc('register_hub', { p_serial: serial, p_secret: secret, p_name: name })),
+    removeHub: wrap((id) => db.rpc('remove_hub', { p_hub: id })),
+    simHubReport: wrap((id, list) => db.rpc('sim_hub_report', { p_hub: id, p_modules: list })),
+    assignModule: wrap((moduleUid, elderId) => db.rpc('assign_module', { p_uid: moduleUid, p_elder: elderId || null })),
     unlink: wrap((guardianId, elderId) => db.remove('guardian_links', { guardian_id: guardianId, elder_id: elderId })),
 
     addElder: wrap((row) => db.insert('elders', row)),
