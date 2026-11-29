@@ -147,8 +147,8 @@
     const signup = st.authMode === 'signup', center = st.authRole === 'center';
     return `<div class="auth-wrap"><aside class="auth-intro">
       <div class="intro-mark">${I.pill}</div>
-      <p class="intro-big">어르신 약,<br>정해진 시간에<br>빠짐없이.</p>
-      <p class="intro-sub">센터는 드린 약을 한 번에 기록하고<br>보호자는 집에서 바로 확인해요.</p>
+      <p class="intro-big">센터에서 드린 약,<br>집에서도<br>같이 봐요.</p>
+      <p class="intro-sub">직원이 드림을 누르면 기록되고<br>보호자 휴대폰에 바로 보여요.</p>
     </aside><div class="auth">
       <div class="logo">${I.pill}</div>
       <h1 class="auth-title gap-b">복약메이트</h1>
