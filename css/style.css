@@ -385,3 +385,31 @@ button.list-row:hover .name { text-decoration: underline; text-underline-offset:
 .scan-box video { width: 100%; height: 100%; object-fit: cover; }
 .scan-frame { position: absolute; inset: 18%; border: 2px solid rgba(255, 255, 255, .8); border-radius: 12px; }
 .scan-wrap .btn { color: #f2eee6; border-color: rgba(255, 255, 255, .35); }
+
+/* ---------- 개편: 기관 종류 · 약 종류 · 사진 ---------- */
+.seg.kind-seg { gap: 0; border: 1px solid var(--line); border-radius: 12px; padding: 4px; background: var(--paper); margin: 0; }
+.kind-seg label { flex: 1; position: relative; }
+.kind-seg input { position: absolute; opacity: 0; inset: 0; }
+.kind-seg span { display: flex; align-items: center; justify-content: center; height: 40px; border-radius: 9px; color: var(--sub); font-size: 14px; cursor: pointer; }
+.kind-seg input:checked + span { background: var(--ink); color: var(--paper); }
+.kind-seg input:focus-visible + span { outline: 2px solid var(--accent); }
+.sheet .seg.four button { font-size: 13.5px; padding: 0 2px; }
+.ftag { display: inline-block; font-size: 11.5px; line-height: 1; padding: 3px 6px 2px; border-radius: 5px; border: 1px solid var(--line); color: var(--sub); vertical-align: 1px; white-space: nowrap; }
+.ftag.f-pouch { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); }
+.ftag.f-liquid { border-color: color-mix(in srgb, var(--mid) 45%, var(--line)); color: var(--mid); }
+.form-pick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.form-pick button { border: 1px solid var(--line); border-radius: 10px; padding: 8px 4px; display: flex; flex-direction: column; align-items: center; gap: 2px; background: var(--paper); }
+.form-pick b { font-weight: 500; font-size: 13.5px; }
+.form-pick small { font-size: 11px; color: var(--sub); text-align: center; line-height: 1.25; }
+.form-pick button.on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+@media (max-width: 380px) { .form-pick { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.photo-row { display: flex; align-items: center; gap: 12px; }
+.photo-thumb { width: 64px; height: 64px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); display: grid; place-items: center; flex: none; background: var(--soft); }
+.photo-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.photo-thumb.empty svg, .photo-chip svg { width: 22px; height: 22px; fill: none; stroke: var(--faint); stroke-width: 1.6; }
+.photo-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--accent); margin-top: 4px; }
+.photo-chip svg { width: 15px; height: 15px; stroke: var(--accent); }
+.req-photo { display: block; margin: 4px 0 8px; }
+.req-photo img { max-width: 160px; max-height: 160px; border-radius: 10px; border: 1px solid var(--line); object-fit: cover; }
+.photo-big { border-radius: 12px; overflow: hidden; background: var(--soft); margin-bottom: 12px; min-height: 120px; display: grid; place-items: center; }
+.photo-big img { max-width: 100%; max-height: 65vh; display: block; }

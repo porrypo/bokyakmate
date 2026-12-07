@@ -59,6 +59,8 @@
         must(await r);
       },
       async rpc(name, args) { return must(await sb.rpc(name, args)); },
+      async upload(path, blob) { must(await sb.storage.from('photos').upload(path, blob, { contentType: blob.type || 'image/jpeg', upsert: false })); },
+      async photoUrl(path) { return must(await sb.storage.from('photos').createSignedUrl(path, 3600)).signedUrl; },
     };
   }
 
@@ -73,6 +75,7 @@
       try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
       if (!db || !db.profiles) { db = seed(); save(); }
       db.staff_invites ||= []; db.activation_codes ||= seed().activation_codes;
+      db.photos ||= {};
       if (!db.hubs) { const s0 = seed(); db.hubs = s0.hubs; db.hub_secrets = s0.hub_secrets; db.modules = s0.modules; }
       return db;
     };
@@ -184,8 +187,9 @@
           if (m.role !== 'center' || m.center_id) err('센터 직원 계정만 센터를 만들 수 있어요');
           if (!/^\d{11}$/.test(a.p_org_no || '')) err('장기요양기관 기호는 숫자 11자리예요');
           const k = db.activation_codes.find((x) => x.code === (a.p_key || '').trim().toUpperCase() && !x.used_by);
-          if (!k) err('가입 승인 코드를 다시 확인해주세요 (계약한 센터에만 발급돼요)');
-          const c = { id: uid(), name: a.p_name.trim(), org_no: a.p_org_no, code: genCode(6), created_at: nowIso() };
+          if (!k) err('가입 승인 코드를 다시 확인해주세요 (계약한 기관에만 발급돼요)');
+          if (!['day', 'visit'].includes(a.p_kind)) err('기관 종류를 골라주세요');
+          const c = { id: uid(), name: a.p_name.trim(), org_no: a.p_org_no, kind: a.p_kind, code: genCode(6), created_at: nowIso() };
           db.centers.push(c); Object.assign(m, { center_id: c.id, approved: true, is_admin: true });
           k.used_by = c.id; k.used_at = nowIso();
         } else if (name === 'join_center') {
@@ -258,6 +262,19 @@
         save();
         return null;
       },
+      async upload(path, blob) {
+        const [c, e] = path.split('/');
+        const ok = elderCenter(e) === c && (c === myCenter() || myElder(e));
+        if (!ok) err('권한이 없어요');
+        const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+        load().photos[path] = url;
+        try { save(); } catch { err('사진 저장 공간이 부족해요'); }
+      },
+      async photoUrl(path) {
+        const [c, e] = path.split('/');
+        if (!(c === myCenter() || myElder(e))) err('권한이 없어요');
+        return load().photos[path] || '';
+      },
       reset() { db = seed(); save(); setSession(null); },
     };
   }
@@ -278,18 +295,19 @@
       ['박말순', 1945, '인지지원등급', '약 드실 때 옆에서 확인 필요'],
       ['최덕배', 1940, '5등급', ''],
       ['정옥희', 1944, '4등급', '화·목은 오후에 병원 진료'],
-    ].map(([name, birth_year, grade, note]) => ({ id: uid(), center_id: C, name, birth_year, grade, note, invite_code: genCode(8), active: true, created_at: start.toISOString() }));
+    ].map(([name, birth_year, grade, note], i) => ({ id: uid(), center_id: C, name, birth_year, grade, note, caregiver_id: i % 2 ? staff2.id : staff.id, invite_code: genCode(8), active: true, created_at: start.toISOString() }));
     const M = [];
     // 체험용: 오늘이 주말이어도 화면이 비지 않게 오늘 요일을 넣어 둠
     const wdToday = String(today.getDay());
     const withToday = (days) => (days.includes(wdToday) ? days : [...days, wdToday].sort().join(''));
-    const med = (e, name, dose, time, note = '', days = '12345') => M.push({ id: uid(), center_id: C, elder_id: E[e].id, name, dose, time, days: withToday(days), start_date: ymd(start), end_date: null, note, active: true, created_at: start.toISOString() });
+    const med = (e, name, dose, time, note = '', days = '12345', form = 'pouch') => M.push({ id: uid(), center_id: C, elder_id: E[e].id, name, dose, time, form, photo: '', days: withToday(days), start_date: ymd(start), end_date: null, note, active: true, created_at: start.toISOString() });
     med(0, '점심 봉지약 (혈압·당뇨)', '1포', '12:30', '식후 30분');
-    med(0, '칼슘·비타민D', '1정', '15:00', '간식 후');
+    med(0, '칼슘·비타민D', '1정', '15:00', '간식 후', '12345', 'bottle');
     med(1, '점심 봉지약 (혈압)', '1포', '12:30', '식후 30분');
     med(2, '점심 봉지약', '1포', '12:30', '식후');
-    med(2, '관절약', '1정', '17:30', '저녁 식후', '135');
-    med(3, '아스피린 100mg', '1정', '10:00', '도착 후 물과 함께');
+    med(2, '관절약', '1정', '17:30', '저녁 식후', '135', 'bottle');
+    med(1, '변비약 (물약)', '15ml', '12:30', '점심 식후', '12345', 'liquid');
+    med(3, '아스피린 100mg', '1정', '10:00', '도착 후 물과 함께', '12345', 'bottle');
     med(3, '점심 봉지약 (당뇨)', '1포', '12:30', '식후 30분');
     med(4, '점심 봉지약 (혈압)', '1포', '12:30', '식후 30분', '135');
     const L = [];
@@ -301,21 +319,21 @@
         if (isToday && m.time >= '12:00') continue; // 오늘은 오전 약까지만 드린 상태로 시작
         const r = rnd();
         if (r < 0.04) continue; // 가끔 기록 빠짐 (누락)
-        const status = r < 0.09 ? 'refused' : r < 0.12 ? 'held' : 'given';
+        const status = r < 0.07 ? 'refused' : r < 0.09 ? 'partial' : r < 0.12 ? 'held' : 'given';
         const by = rnd() < 0.6 ? staff : staff2;
         const at = new Date(d); const [h, mi] = m.time.split(':').map(Number); at.setHours(h, mi + Math.floor(rnd() * 20));
-        L.push({ id: uid(), center_id: C, elder_id: m.elder_id, med_id: m.id, date: day, status, note: status === 'refused' ? '드시기 싫다고 하심' : status === 'held' ? '병원 진료로 조퇴' : '', given_by: by.id, given_by_name: by.name, given_at: at.toISOString() });
+        L.push({ id: uid(), center_id: C, elder_id: m.elder_id, med_id: m.id, date: day, status, note: status === 'refused' ? '드시기 싫다고 하심' : status === 'partial' ? '반 정도 드심' : status === 'held' ? '병원 진료로 조퇴' : '', photo: '', given_by: by.id, given_by_name: by.name, given_at: at.toISOString() });
       }
     }
-    const R = [{ id: uid(), center_id: C, elder_id: E[0].id, guardian_id: fam.id, guardian_name: fam.name, kind: 'change', content: '어제 병원에서 혈압약 용량이 바뀌었어요. 새 약봉투는 다음 주 월요일부터 가방에 넣어 보낼게요.', status: 'pending', reply: '', handled_by_name: '', handled_at: null, created_at: new Date(Date.now() - 3 * 3600e3).toISOString() }];
+    const R = [{ photo: '', id: uid(), center_id: C, elder_id: E[0].id, guardian_id: fam.id, guardian_name: fam.name, kind: 'change', content: '어제 병원에서 혈압약 용량이 바뀌었어요. 새 약봉투는 다음 주 월요일부터 가방에 넣어 보낼게요.', status: 'pending', reply: '', handled_by_name: '', handled_at: null, created_at: new Date(Date.now() - 3 * 3600e3).toISOString() }];
     return {
-      centers: [{ id: C, name: '햇살 주야간보호센터', org_no: '11111000001', code: 'HAES24', created_at: start.toISOString() }],
+      centers: [{ id: C, name: '햇살 주야간보호센터', org_no: '11111000001', kind: 'day', code: 'HAES24', created_at: start.toISOString() }],
       activation_codes: ['BOKYAK-DEMO-01', 'BOKYAK-DEMO-02', 'BOKYAK-DEMO-03', 'BOKYAK-DEMO-04', 'BOKYAK-DEMO-05'].map((code) => ({ code, used_by: null, used_at: null })),
       staff_invites: [],
       profiles: [staff, staff2, fam],
       elders: E,
       guardian_links: [{ guardian_id: fam.id, elder_id: E[0].id, guardian_name: fam.name, relation: '딸', created_at: start.toISOString() }],
-      meds: M, dose_logs: L, requests: R,
+      meds: M, dose_logs: L, requests: R, photos: {},
       hubs: HUBS.map(([serial]) => ({ id: uid(), serial, center_id: null, name: '', slots: 8, last_seen: null, created_at: start.toISOString() })),
       hub_secrets: HUBS.map(([serial, secret]) => ({ serial, secret })),
       modules: [],
@@ -350,7 +368,14 @@
     }),
     loadLogs: wrap((from, to) => db.select('dose_logs', { gte: { date: from }, lte: { date: to } })),
 
-    createCenter: wrap((name, orgNo, key) => db.rpc('create_center', { p_name: name, p_org_no: orgNo, p_key: key })),
+    createCenter: wrap((name, orgNo, key, kind) => db.rpc('create_center', { p_name: name, p_org_no: orgNo, p_key: key, p_kind: kind })),
+    // 사진: 센터ID/어르신ID/파일명 경로로 올리고, 볼 때는 잠깐 쓰는 주소를 받아요
+    uploadPhoto: wrap(async (centerId, elderId, blob) => {
+      const path = `${centerId}/${elderId}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+      await db.upload(path, blob);
+      return path;
+    }),
+    photoUrl: wrap((path) => db.photoUrl(path)),
     newStaffInvite: wrap(() => db.rpc('new_staff_invite', {})),
     deleteInvite: wrap((code) => db.remove('staff_invites', { code })),
     joinCenter: wrap((code) => db.rpc('join_center', { p_code: code })),
