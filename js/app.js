@@ -479,7 +479,7 @@
       <div class="cols">
         <div class="col-main">${panel(`${fmtMonth(ym)} 투약 달력`, `${cells}
           <div class="legend"><span class="ok">전량 복용</span><span class="mid">일부 미복용</span><span class="bad">미복용·미기록</span><span class="held">보류</span></div>`, { right: `<button class="btn sm outline" data-action="open-report" data-id="${id}">월간 리포트</button>` })}</div>
-        <div class="col-side">${sel ? panel(fmtDate(sel), `<div class="tbl"><table class="dt"><thead><tr><th>시각</th><th>약품</th><th>결과</th><th>확인 기록</th></tr></thead><tbody>${dayRows || '<tr><td colspan="4" class="empty">투약 일정 없음</td></tr>'}</tbody></table></div>`) : panel('일자 선택', '<p class="sub wrap">달력에서 일자를 선택하십시오</p>')}</div>
+        <div class="col-side">${sel && st.me.role === 'guardian' ? `<h3 class="g-h">${fmtDate(sel)}</h3><div class="g-list">${dueOn(sel, id).map((m) => gItem(m, stateOf(m, sel), sel)).join('') || '<div class="g-empty">투약 일정 없음</div>'}</div>` : sel ? panel(fmtDate(sel), `<div class="tbl"><table class="dt"><thead><tr><th>시각</th><th>약품</th><th>결과</th><th>확인 기록</th></tr></thead><tbody>${dayRows || '<tr><td colspan="4" class="empty">투약 일정 없음</td></tr>'}</tbody></table></div>`) : panel('일자 선택', '<p class="sub wrap">달력에서 일자를 선택하십시오</p>')}</div>
       </div>
     </main>`;
   }
@@ -657,6 +657,14 @@
       ['today', '금일 투약', I.today, '', '금일'], ['meds', '처방 내역', I.pill, '', '처방'], ['records', '투약 이력', I.chart, '', '이력'], ['requests', '처방 변경 요청', I.chat, done, '요청'], ['my', '내 정보', I.user, '', '내 정보'],
     ]);
   }
+  // 보호자 모바일 카드 1건
+  const gItem = (m, x, sel) => `<div class="g-item s-${x.s}">
+      <div class="g-time">${m.time}<small>${slotName(m.time)}</small></div>
+      <div class="grow"><div class="g-med">${esc(m.name)} <small>${esc(m.dose)}</small></div>
+        <div class="g-log">${x.s === 'dispensed' ? `${outAt(x.log)} · 투약 확인 중` : x.log ? `${byWho(x.log)}${x.log.dispensed_at ? ' · ' + outAt(x.log) : ''}` : x.s === 'late' ? `${m.time} 투약 예정 · 기록 대기` : x.s === 'missed' ? '기록 누락' : `${m.time} 투약 예정`}</div>
+        ${x.log?.note ? `<div class="g-note">${esc(x.log.note)}</div>` : ''}${x.log?.photo ? photoBtn(x.log.photo, '복용 사진') : ''}</div>
+      <div class="g-st">${x.s === 'late' ? '<span class="st none">기록 전</span>' : x.s === 'todo' ? '<span class="st none">예정</span>' : pill(x.s)}</div>
+    </div>`;
   function elderSwitch() {
     const mine = D().links.filter((l) => l.guardian_id === st.me.id);
     if (mine.length < 2) return '';
@@ -664,32 +672,45 @@
   }
   function guardianToday() {
     const e = elderById(st.elderSel), t = today();
-    if (!e) return topbar('금일 투약') + '<main class="page"><div class="panel empty">수급자 정보를 불러올 수 없습니다</div></main>';
+    if (!e) return topbar('금일 투약') + '<main class="page"><div class="g-empty">수급자 정보를 불러올 수 없습니다</div></main>';
     const c = D().centers.find((x) => x.id === e.center_id);
     const items = dueOn(t, e.id).map((m) => ({ m, ...stateOf(m, t) }));
     const done = items.filter((x) => x.log && x.s !== 'dispensed').length;
     const outN = items.filter((x) => x.s === 'dispensed').length;
     const bad = items.filter((x) => x.s === 'refused' || x.s === 'partial').length;
-    return `${topbar('금일 투약', { sub: `${esc(e.name)} · ${esc(c?.name || '')} · ${fmtDate(t)}` })}
+    const next = items.find((x) => !x.log);
+    const [msg, cls] = !items.length ? ['금일 투약 일정 없음', '']
+      : bad ? [`복용 거부 · 부분 복용 ${bad}건 · 사유 확인 필요`, 'bad']
+      : outN ? ['약포지 배출 완료 · 투약 확인 중', 'mid']
+      : done === items.length ? ['금일 투약 전량 완료', 'ok']
+      : next ? [`다음 투약 ${next.m.time} · ${esc(next.m.name)}`, ''] : ['', ''];
+    const pct = items.length ? Math.round((done / items.length) * 100) : 0;
+    return `${topbar('금일 투약', { sub: fmtDate(t) })}
     ${elderSwitch()}
     <main class="page">
-      <div class="kpis four">${kpi('투약 예정', items.length, '', '건')}${kpi('투약 완료', done, 'ok', '건')}${kpi('확인 대기', outN, outN ? 'mid' : '', '건')}${kpi('거부·부분', bad, bad ? 'bad' : '', '건')}</div>
-      ${bad ? '<div class="alert">복용 거부 또는 부분 복용 기록이 있습니다. 사유를 확인하십시오.</div>' : ''}
-      ${panel(`${careWord(c)} 투약 일정`, items.length ? `<div class="tbl"><table class="dt"><thead><tr><th>시각</th><th>약품</th><th>결과</th><th>확인 기록</th></tr></thead><tbody>${items.map((x) => `<tr>
-        <td class="tnum">${x.m.time}</td><td><b>${esc(x.m.name)}</b> <span class="muted small">${esc(x.m.dose)}</span></td>
-        <td>${x.s === 'late' ? '<span class="st none">기록 전</span>' : pill(x.s)}</td>
-        <td class="small">${x.s === 'dispensed' ? `${outAt(x.log)} · 투약 확인 중` : x.log ? `${byWho(x.log)}${x.log.dispensed_at ? ' · ' + outAt(x.log) : ''}${x.log.note ? ' · ' + esc(x.log.note) : ''}` : ''}${x.log?.photo ? ' ' + photoBtn(x.log.photo, '복용 사진') : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="sub wrap">금일 투약 일정이 없습니다</p>')}
+      <section class="g-hero">
+        <div class="g-who"><b>${esc(e.name)}</b><span>${esc(c?.name || '')}</span></div>
+        <div class="g-prog"><div><b>${done}</b> / ${items.length} 투약 완료</div><span>${pct}%</span></div>
+        <div class="bar"><div style="width:${pct}%"></div></div>
+        ${msg ? `<div class="g-status ${cls}">${msg}</div>` : ''}
+      </section>
+      <h3 class="g-h">${careWord(c)} 투약 일정</h3>
+      <div class="g-list">${items.map((x) => gItem(x.m, x, t)).join('') || '<div class="g-empty">금일 투약 일정이 없습니다</div>'}</div>
       <p class="hint">투약 직원이 [투약 확인]을 입력하면 확인자 성명과 시각이 즉시 공유됩니다. ${notifyHint()}</p>
     </main>`;
   }
   function guardianMeds() {
     const e = elderById(st.elderSel);
     const meds = e ? D().meds.filter((m) => m.elder_id === e.id && m.active) : [];
-    return `${topbar('처방 내역', { sub: e ? `${esc(e.name)} · ${careWord(D().centers.find((x) => x.id === e.center_id))} 투약분` : '', right: '<button class="btn sm primary" data-action="req-form">처방 변경 요청</button>' })}
+    return `${topbar('처방 내역', { sub: e ? `${esc(e.name)} · ${careWord(D().centers.find((x) => x.id === e.center_id))} 투약분` : '' })}
     ${elderSwitch()}
     <main class="page">
-      ${panel('', `<div class="tbl"><table class="dt"><thead><tr><th>투약 시각</th><th>약품명</th><th>용량</th><th>제형</th><th>요일</th><th class="hide-m">특이사항</th></tr></thead><tbody>${meds.map((m) => `<tr><td class="tnum">${m.time}</td><td><b>${esc(m.name)}</b></td><td>${esc(m.dose) || '-'}</td><td>${formTag(m)}</td><td>${daysLabel(m.days)}${m.end_date ? ' · ~' + m.end_date.slice(5).replace('-', '.') : ''}</td><td class="hide-m">${esc(m.note) || '-'}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">등록된 처방이 없습니다</td></tr>'}</tbody></table></div>`)}
-      <p class="hint">처방이 변경된 경우 [처방 변경 요청]으로 약봉투·복약 안내문 사진을 전송하십시오.</p>
+      <div class="g-list">${meds.map((m) => `<div class="g-item">
+        <div class="g-time">${m.time}<small>${slotName(m.time)}</small></div>
+        <div class="grow"><div class="g-med">${esc(m.name)} <small>${esc(m.dose)}</small></div>
+          <div class="g-log">${formTag(m)} ${daysLabel(m.days)}${m.end_date ? ' · ~' + m.end_date.slice(5).replace('-', '.') : ''}${m.note ? ' · ' + esc(m.note) : ''}</div></div>
+      </div>`).join('') || '<div class="g-empty">등록된 처방이 없습니다</div>'}</div>
+      <button class="btn primary big full" data-action="req-form">처방 변경 요청 (약봉투 사진 전송)</button>
     </main>`;
   }
   function guardianMy() {
@@ -1080,6 +1101,7 @@
     else if (!st.me) html = viewAuth();
     else if (st.me.role === 'center') html = !st.me.center_id || !st.me.approved ? viewCenterSetup() : viewCenter();
     else html = !D().links.some((l) => l.guardian_id === st.me.id) ? viewGuardianSetup() : viewGuardian();
+    $app.className = st.me?.role === 'guardian' && !st.booting ? 'g-mode' : '';
     $app.innerHTML = html + viewModal() + (st.toast ? `<div class="toast">${esc(st.toast)}</div>` : '');
     if (fid) { const el = document.getElementById(fid); if (el) { el.focus(); try { el.setSelectionRange(sel, sel); } catch {} } }
     hydratePhotos();
