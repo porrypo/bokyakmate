@@ -15,14 +15,38 @@
   // 에러 문구를 알아듣기 쉽게
   function niceError(e) {
     const m = (e && (e.message || e.error_description || e.msg)) || String(e);
-    if (/Invalid login credentials/i.test(m)) return '아이디 또는 비밀번호가 맞지 않아요';
-    if (/already registered|already exists|profiles_username_key|duplicate key.*username/i.test(m)) return '이미 있는 아이디예요';
-    if (/Database error saving new user/i.test(m)) return '이미 있는 아이디이거나 입력값이 올바르지 않아요';
+    if (/Invalid login credentials/i.test(m)) return '아이디 또는 비밀번호가 일치하지 않습니다';
+    if (/already registered|already exists|profiles_username_key|duplicate key.*username/i.test(m)) return '이미 사용 중인 아이디입니다';
+    if (/Database error saving new user/i.test(m)) return '이미 사용 중인 아이디이거나 입력값이 올바르지 않습니다';
     if (/dose_logs_med_id_date_key|duplicate key.*med_id/i.test(m) || e?.code === '23505') return 'DUP';
-    if (/Password should be at least/i.test(m)) return '비밀번호는 6자 이상이어야 해요';
-    if (/Failed to fetch|NetworkError/i.test(m)) return '인터넷 연결을 확인해주세요';
-    return m;
+    if (/Password should be at least/i.test(m)) return '비밀번호는 6자 이상이어야 합니다';
+    if (/Failed to fetch|NetworkError/i.test(m)) return '네트워크 연결을 확인하십시오';
+    return SERVER_MSG[m] || m;
   }
+  // 서버(SQL) 안내 문구 → 화면 표기
+  const SERVER_MSG = {
+    '가입 승인 코드를 다시 확인해주세요 (계약한 기관에만 발급돼요)': '가입 승인 코드가 유효하지 않습니다 (계약 기관 발급 코드)',
+    '가입 승인 코드를 다시 확인해주세요 (계약한 센터에만 발급돼요)': '가입 승인 코드가 유효하지 않습니다 (계약 기관 발급 코드)',
+    '관리자만 할 수 있어요': '관리자 권한이 필요합니다',
+    '권한이 없어요': '접근 권한이 없습니다',
+    '기관 종류를 골라주세요': '기관 유형을 선택하십시오',
+    '기기 정보가 맞지 않아요': '기기 인증 정보가 일치하지 않습니다',
+    '다른 센터에 등록된 기기예요': '타 기관에 등록된 기기입니다',
+    '보호자 계정만 연결할 수 있어요': '보호자 계정만 연동할 수 있습니다',
+    '본인은 바꿀 수 없어요': '본인 계정은 변경할 수 없습니다',
+    '센터 직원 계정만 센터를 만들 수 있어요': '기관 직원 계정만 기관을 등록할 수 있습니다',
+    '센터 직원 계정만 참여할 수 있어요': '기관 직원 계정만 참여할 수 있습니다',
+    '센터 직원만 등록할 수 있어요': '기관 직원만 등록할 수 있습니다',
+    '센터 직원만 할 수 있어요': '기관 직원 권한이 필요합니다',
+    '센터 코드를 다시 확인해주세요': '기관 코드가 유효하지 않습니다',
+    '어르신이 지정되지 않은 칸이에요': '수급자가 배정되지 않은 슬롯입니다',
+    '연결 코드를 다시 확인해주세요': '연동 코드가 유효하지 않습니다',
+    '일련번호나 기기 PIN을 다시 확인해주세요': '일련번호 또는 기기 PIN이 일치하지 않습니다',
+    '장기요양기관 기호는 숫자 11자리예요': '장기요양기관 기호는 숫자 11자리입니다',
+    '지금 배출할 약포지가 없어요': '배출 대상 약포지가 없습니다',
+    '칸 번호가 맞지 않아요': '슬롯 번호가 유효하지 않습니다',
+    '코드를 다시 확인해주세요': '코드가 유효하지 않습니다',
+  };
 
   // ---------------------------------------------------------
   //  실제 모드: Supabase
@@ -131,7 +155,7 @@
       if (table === 'requests') {
         if (isInsert) {
           Object.assign(row, { guardian_id: m.id, guardian_name: m.name, center_id: elderCenter(row.elder_id), status: 'pending', reply: '', handled_at: null, handled_by_name: '', created_at: nowIso() });
-          if (!myElder(row.elder_id)) err('권한이 없어요');
+          if (!myElder(row.elder_id)) err('접근 권한이 없습니다');
         } else { row.handled_by_name = m.name; row.handled_at = nowIso(); }
       }
       return row;
@@ -141,15 +165,15 @@
     return {
       async signUp({ username, password, name, role }) {
         const u = username.trim().toLowerCase();
-        if (!/^[a-z0-9_]{4,16}$/.test(u)) err('아이디는 영어 소문자·숫자 4~16자예요');
-        if (password.length < 6) err('비밀번호는 6자 이상이어야 해요');
-        if (load().profiles.some((p) => p.username === u)) err('이미 있는 아이디예요');
+        if (!/^[a-z0-9_]{4,16}$/.test(u)) err('아이디는 영문 소문자·숫자 4~16자입니다');
+        if (password.length < 6) err('비밀번호는 6자 이상이어야 합니다');
+        if (load().profiles.some((p) => p.username === u)) err('이미 사용 중인 아이디입니다');
         const p = { id: uid(), username: u, password, name: name.trim(), role, center_id: null, approved: false, is_admin: false, created_at: nowIso() };
         db.profiles.push(p); save(); setSession(p.id);
       },
       async signIn(username, password) {
         const p = load().profiles.find((x) => x.username === username.trim().toLowerCase() && x.password === password);
-        if (!p) err('아이디 또는 비밀번호가 맞지 않아요');
+        if (!p) err('아이디 또는 비밀번호가 일치하지 않습니다');
         setSession(p.id);
       },
       async signOut() { setSession(null); },
@@ -164,7 +188,7 @@
       async insert(table, row) {
         load();
         const r = fill(table, { id: uid(), ...row }, true);
-        if (table === 'requests' ? false : !canWrite[table](r)) err('권한이 없어요');
+        if (table === 'requests' ? false : !canWrite[table](r)) err('접근 권한이 없습니다');
         if (table === 'dose_logs' && db.dose_logs.some((x) => x.med_id === r.med_id && x.date === r.date)) throw Object.assign(new Error('duplicate key dose_logs_med_id_date_key'), { code: '23505' });
         db[table].push(r); save();
         return JSON.parse(JSON.stringify(r));
@@ -189,16 +213,16 @@
       async rpc(name, a) {
         const m = me(); load();
         if (name === 'create_center') {
-          if (m.role !== 'center' || m.center_id) err('센터 직원 계정만 센터를 만들 수 있어요');
-          if (!/^\d{11}$/.test(a.p_org_no || '')) err('장기요양기관 기호는 숫자 11자리예요');
+          if (m.role !== 'center' || m.center_id) err('기관 직원 계정만 기관을 등록할 수 있습니다');
+          if (!/^\d{11}$/.test(a.p_org_no || '')) err('장기요양기관 기호는 숫자 11자리입니다');
           const k = db.activation_codes.find((x) => x.code === (a.p_key || '').trim().toUpperCase() && !x.used_by);
-          if (!k) err('가입 승인 코드를 다시 확인해주세요 (계약한 기관에만 발급돼요)');
-          if (!['day', 'visit'].includes(a.p_kind)) err('기관 종류를 골라주세요');
+          if (!k) err('가입 승인 코드가 유효하지 않습니다 (계약 기관 발급 코드)');
+          if (!['day', 'visit'].includes(a.p_kind)) err('기관 유형을 선택하십시오');
           const c = { id: uid(), name: a.p_name.trim(), org_no: a.p_org_no, kind: a.p_kind, code: genCode(6), created_at: nowIso() };
           db.centers.push(c); Object.assign(m, { center_id: c.id, approved: true, is_admin: true });
           k.used_by = c.id; k.used_at = nowIso();
         } else if (name === 'join_center') {
-          if (m.role !== 'center' || m.center_id) err('센터 직원 계정만 참여할 수 있어요');
+          if (m.role !== 'center' || m.center_id) err('기관 직원 계정만 참여할 수 있습니다');
           const code = a.p_code.trim().toUpperCase();
           const inv = db.staff_invites.find((x) => x.code === code && !x.used_at);
           if (inv) {
@@ -206,40 +230,40 @@
             Object.assign(inv, { used_by: m.id, used_by_name: m.name, used_at: nowIso() });
           } else {
             const c = db.centers.find((x) => x.code === code);
-            if (!c) err('코드를 다시 확인해주세요');
+            if (!c) err('코드가 유효하지 않습니다');
             Object.assign(m, { center_id: c.id, approved: false, is_admin: false });
           }
         } else if (name === 'cancel_join') {
           if (!m.approved) m.center_id = null;
         } else if (name === 'approve_staff') {
-          if (!(m.is_admin && m.approved)) err('관리자만 할 수 있어요');
+          if (!(m.is_admin && m.approved)) err('관리자 권한이 필요합니다');
           const p = db.profiles.find((x) => x.id === a.p_id && x.center_id === m.center_id);
           if (p && p.id !== m.id) { if (a.p_ok) p.approved = true; else Object.assign(p, { center_id: null, approved: false, is_admin: false }); }
         } else if (name === 'link_elder') {
-          if (m.role !== 'guardian') err('보호자 계정만 연결할 수 있어요');
+          if (m.role !== 'guardian') err('보호자 계정만 연동할 수 있습니다');
           const e = db.elders.find((x) => x.invite_code === a.p_code.trim().toUpperCase() && x.active);
-          if (!e) err('연결 코드를 다시 확인해주세요');
+          if (!e) err('연동 코드가 유효하지 않습니다');
           const ex = db.guardian_links.find((l) => l.guardian_id === m.id && l.elder_id === e.id);
           if (ex) ex.relation = a.p_relation || '';
           else db.guardian_links.push({ guardian_id: m.id, elder_id: e.id, guardian_name: m.name, relation: (a.p_relation || '').slice(0, 10), created_at: nowIso() });
         } else if (name === 'new_staff_invite') {
-          if (!(m.is_admin && m.approved)) err('관리자만 할 수 있어요');
+          if (!(m.is_admin && m.approved)) err('관리자 권한이 필요합니다');
           db.staff_invites.push({ code: genCode(8), center_id: m.center_id, created_by_name: m.name, used_by: null, used_by_name: '', used_at: null, created_at: nowIso() });
         } else if (name === 'register_hub') {
-          if (!myCenter()) err('센터 직원만 등록할 수 있어요');
+          if (!myCenter()) err('기관 직원만 등록할 수 있습니다');
           const sec = db.hub_secrets.find((x) => x.serial === (a.p_serial || '').trim().toUpperCase() && x.secret === (a.p_secret || '').trim());
           const h = sec && db.hubs.find((x) => x.serial === sec.serial);
-          if (!h) err('일련번호나 기기 PIN을 다시 확인해주세요');
-          if (h.center_id && h.center_id !== myCenter()) err('다른 센터에 등록된 기기예요');
+          if (!h) err('일련번호 또는 기기 PIN이 일치하지 않습니다');
+          if (h.center_id && h.center_id !== myCenter()) err('타 기관에 등록된 기기입니다');
           h.center_id = myCenter(); h.name = (a.p_name || '').trim() || h.name || '디스펜서';
         } else if (name === 'remove_hub') {
           const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
-          if (!h || !m.is_admin) err('관리자만 할 수 있어요');
+          if (!h || !m.is_admin) err('관리자 권한이 필요합니다');
           db.modules = db.modules.filter((x) => x.hub_id !== h.id);
           Object.assign(h, { center_id: null, name: '' });
         } else if (name === 'sim_hub_report') {
           const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
-          if (!h) err('권한이 없어요');
+          if (!h) err('접근 권한이 없습니다');
           h.last_seen = nowIso();
           const list = (a.p_modules || []).map((x) => ({ uid: String(x.uid).trim().toUpperCase(), slot: x.slot }));
           for (const x of db.modules) if (x.hub_id === h.id && !list.some((y) => y.uid === x.uid)) Object.assign(x, { attached: false, slot: null, hub_id: null });
@@ -251,40 +275,40 @@
           }
         } else if (name === 'assign_slot') {
           const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
-          if (!h) err('권한이 없어요');
-          if (!(a.p_slot >= 1 && a.p_slot <= (h.slots || 30))) err('칸 번호가 맞지 않아요');
+          if (!h) err('접근 권한이 없습니다');
+          if (!(a.p_slot >= 1 && a.p_slot <= (h.slots || 30))) err('슬롯 번호가 유효하지 않습니다');
           const v = `${h.serial}-${String(a.p_slot).padStart(2, '0')}`;
           db.modules = db.modules.filter((x) => x.uid !== v && (!a.p_elder || x.elder_id !== a.p_elder));
           if (a.p_elder) {
-            if (elderCenter(a.p_elder) !== myCenter()) err('권한이 없어요');
+            if (elderCenter(a.p_elder) !== myCenter()) err('접근 권한이 없습니다');
             db.modules.push({ uid: v, center_id: h.center_id, hub_id: h.id, slot: a.p_slot, elder_id: a.p_elder, attached: true, last_seen: nowIso(), created_at: nowIso() });
           }
         } else if (name === 'sim_dispense') {
           const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
-          if (!h) err('권한이 없어요');
+          if (!h) err('접근 권한이 없습니다');
           const x = db.modules.find((z) => z.uid === a.p_uid && z.hub_id === h.id && z.attached);
-          if (!x?.elder_id) err('어르신이 지정되지 않은 칸이에요');
+          if (!x?.elder_id) err('수급자가 배정되지 않은 슬롯입니다');
           const now = new Date(), d = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
           const ok = db.meds.filter((md) => md.elder_id === x.elder_id && md.active && (md.form || 'pouch') === 'pouch' && md.start_date <= d && (!md.end_date || md.end_date >= d)
             && md.days.includes(String(now.getDay())) && !db.dose_logs.some((l) => l.med_id === md.id && l.date === d));
-          if (!ok.length) err('지금 배출할 약포지가 없어요');
+          if (!ok.length) err('배출 대상 약포지가 없습니다');
           const slot = ok.map((md) => md.time).sort()[0];
           for (const md of ok.filter((y) => y.time === slot)) db.dose_logs.push(fill('dose_logs', { id: uid(), med_id: md.id, date: d, status: 'dispensed', note: '', photo: '' }, true));
           save();
           return slot;
         } else if (name === 'assign_module') {
-          if (!myCenter()) err('센터 직원만 할 수 있어요');
+          if (!myCenter()) err('기관 직원 권한이 필요합니다');
           const v = (a.p_uid || '').trim().toUpperCase();
-          if (!/^[A-Z0-9-]{4,24}$/.test(v)) err('모듈 번호 형식이 아니에요');
+          if (!/^[A-Z0-9-]{4,24}$/.test(v)) err('모듈 번호 형식 오류');
           let x = db.modules.find((z) => z.uid === v);
-          if (x && x.center_id && x.center_id !== myCenter()) err('다른 센터의 모듈이에요');
-          if (a.p_elder && elderCenter(a.p_elder) !== myCenter()) err('권한이 없어요');
+          if (x && x.center_id && x.center_id !== myCenter()) err('타 기관의 모듈입니다');
+          if (a.p_elder && elderCenter(a.p_elder) !== myCenter()) err('접근 권한이 없습니다');
           if (a.p_elder) for (const z of db.modules) if (z.elder_id === a.p_elder && z.uid !== v) z.elder_id = null;
           if (!x) { x = { uid: v, hub_id: null, slot: null, attached: false, last_seen: null, created_at: nowIso() }; db.modules.push(x); }
           Object.assign(x, { center_id: myCenter(), elder_id: a.p_elder || null });
         } else if (name === 'new_invite_code') {
           const e = db.elders.find((x) => x.id === a.p_elder && x.center_id === myCenter());
-          if (!e) err('권한이 없어요');
+          if (!e) err('접근 권한이 없습니다');
           e.invite_code = genCode(8);
         }
         save();
@@ -293,14 +317,14 @@
       async upload(path, blob) {
         const [c, e] = path.split('/');
         const ok = elderCenter(e) === c && (c === myCenter() || myElder(e));
-        if (!ok) err('권한이 없어요');
+        if (!ok) err('접근 권한이 없습니다');
         const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
         load().photos[path] = url;
-        try { save(); } catch { err('사진 저장 공간이 부족해요'); }
+        try { save(); } catch { err('사진 저장 공간이 부족합니다'); }
       },
       async photoUrl(path) {
         const [c, e] = path.split('/');
-        if (!(c === myCenter() || myElder(e))) err('권한이 없어요');
+        if (!(c === myCenter() || myElder(e))) err('접근 권한이 없습니다');
         return load().photos[path] || '';
       },
       reset() { db = seed(); save(); setSession(null); },
@@ -318,26 +342,26 @@
     const staff2 = { id: uid(), username: 'demo_staff', password: '123456', name: '이복지', role: 'center', center_id: C, approved: true, is_admin: false, created_at: start.toISOString() };
     const fam = { id: uid(), username: 'demo_family', password: '123456', name: '박보호', role: 'guardian', center_id: null, approved: false, is_admin: false, created_at: start.toISOString() };
     const E = [
-      ['이순자', 1942, '3등급', '삼킴이 느려 물과 함께 천천히'],
+      ['이순자', 1942, '3등급', '연하곤란 · 소량씩 물과 함께 투약'],
       ['김영수', 1938, '4등급', ''],
-      ['박말순', 1945, '인지지원등급', '약 드실 때 옆에서 확인 필요'],
+      ['박말순', 1945, '인지지원등급', '투약 시 직원 입회 필요'],
       ['최덕배', 1940, '5등급', ''],
-      ['정옥희', 1944, '4등급', '화·목은 오후에 병원 진료'],
+      ['정옥희', 1944, '4등급', '화·목 오후 외래 진료'],
     ].map(([name, birth_year, grade, note], i) => ({ id: uid(), center_id: C, name, birth_year, grade, note, caregiver_id: i % 2 ? staff2.id : staff.id, invite_code: genCode(8), active: true, created_at: start.toISOString() }));
     const M = [];
     // 체험용: 오늘이 주말이어도 화면이 비지 않게 오늘 요일을 넣어 둠
     const wdToday = String(today.getDay());
     const withToday = (days) => (days.includes(wdToday) ? days : [...days, wdToday].sort().join(''));
     const med = (e, name, dose, time, note = '', days = '12345', form = 'pouch') => M.push({ id: uid(), center_id: C, elder_id: E[e].id, name, dose, time, form, photo: '', days: withToday(days), start_date: ymd(start), end_date: null, note, active: true, created_at: start.toISOString() });
-    med(0, '점심 봉지약 (혈압·당뇨)', '1포', '12:30', '식후 30분');
+    med(0, '중식 후 조제약 (혈압·당뇨)', '1포', '12:30', '식후 30분');
     med(0, '칼슘·비타민D', '1정', '15:00', '간식 후', '12345', 'bottle');
-    med(1, '점심 봉지약 (혈압)', '1포', '12:30', '식후 30분');
-    med(2, '점심 봉지약', '1포', '12:30', '식후');
-    med(2, '관절약', '1정', '17:30', '저녁 식후', '135', 'bottle');
-    med(1, '변비약 (물약)', '15ml', '12:30', '점심 식후', '12345', 'liquid');
-    med(3, '아스피린 100mg', '1정', '10:00', '도착 후 물과 함께', '12345', 'bottle');
-    med(3, '점심 봉지약 (당뇨)', '1포', '12:30', '식후 30분');
-    med(4, '점심 봉지약 (혈압)', '1포', '12:30', '식후 30분', '135');
+    med(1, '중식 후 조제약 (혈압)', '1포', '12:30', '식후 30분');
+    med(2, '중식 후 조제약', '1포', '12:30', '식후');
+    med(2, '관절염 치료제', '1정', '17:30', '석식 후', '135', 'bottle');
+    med(1, '락툴로오스 시럽', '15ml', '12:30', '중식 후', '12345', 'liquid');
+    med(3, '아스피린 100mg', '1정', '10:00', '등원 직후 물과 함께', '12345', 'bottle');
+    med(3, '중식 후 조제약 (당뇨)', '1포', '12:30', '식후 30분');
+    med(4, '중식 후 조제약 (혈압)', '1포', '12:30', '식후 30분', '135');
     const L = [];
     const rnd = (() => { let s = 7; return () => (s = (s * 9301 + 49297) % 233280) / 233280; })();
     for (let d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
@@ -350,10 +374,10 @@
         const status = r < 0.07 ? 'refused' : r < 0.09 ? 'partial' : r < 0.12 ? 'held' : 'given';
         const by = rnd() < 0.6 ? staff : staff2;
         const at = new Date(d); const [h, mi] = m.time.split(':').map(Number); at.setHours(h, mi + Math.floor(rnd() * 20));
-        L.push({ id: uid(), center_id: C, elder_id: m.elder_id, med_id: m.id, date: day, status, note: status === 'refused' ? '드시기 싫다고 하심' : status === 'partial' ? '반 정도 드심' : status === 'held' ? '병원 진료로 조퇴' : '', photo: '', given_by: by.id, given_by_name: by.name, given_at: at.toISOString() });
+        L.push({ id: uid(), center_id: C, elder_id: m.elder_id, med_id: m.id, date: day, status, note: status === 'refused' ? '투약 거부 의사 표현' : status === 'partial' ? '1/2 복용' : status === 'held' ? '외래 진료로 조기 귀가' : '', photo: '', given_by: by.id, given_by_name: by.name, given_at: at.toISOString() });
       }
     }
-    const R = [{ photo: '', id: uid(), center_id: C, elder_id: E[0].id, guardian_id: fam.id, guardian_name: fam.name, kind: 'change', content: '어제 병원에서 혈압약 용량이 바뀌었어요. 새 약봉투는 다음 주 월요일부터 가방에 넣어 보낼게요.', status: 'pending', reply: '', handled_by_name: '', handled_at: null, created_at: new Date(Date.now() - 3 * 3600e3).toISOString() }];
+    const R = [{ photo: '', id: uid(), center_id: C, elder_id: E[0].id, guardian_id: fam.id, guardian_name: fam.name, kind: 'change', content: '외래 진료 결과 혈압약 용량이 변경되었습니다. 변경된 약봉투는 다음 주 월요일부터 지참하겠습니다.', status: 'pending', reply: '', handled_by_name: '', handled_at: null, created_at: new Date(Date.now() - 3 * 3600e3).toISOString() }];
     const H = HUBS.map(([serial], i) => ({ id: uid(), serial, center_id: i ? null : C, name: i ? '' : '1층 관리실', slots: 30, last_seen: i ? null : new Date().toISOString(), created_at: start.toISOString() }));
     return {
       centers: [{ id: C, name: '햇살 주야간보호센터', org_no: '11111000001', kind: 'day', code: 'HAES24', created_at: start.toISOString() }],
