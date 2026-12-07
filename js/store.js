@@ -76,6 +76,8 @@
       if (!db || !db.profiles) { db = seed(); save(); }
       db.staff_invites ||= []; db.activation_codes ||= seed().activation_codes;
       db.photos ||= {};
+      if (db.hubs) for (const h of db.hubs) h.slots = 30;
+      if (db.modules) db.modules = db.modules.filter((x) => !/^BM-M-/.test(x.uid) && x.slot);
       if (!db.hubs) { const s0 = seed(); db.hubs = s0.hubs; db.hub_secrets = s0.hub_secrets; db.modules = s0.modules; }
       return db;
     };
@@ -233,7 +235,7 @@
         } else if (name === 'remove_hub') {
           const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
           if (!h || !m.is_admin) err('관리자만 할 수 있어요');
-          for (const x of db.modules) if (x.hub_id === h.id) Object.assign(x, { attached: false, slot: null, hub_id: null });
+          db.modules = db.modules.filter((x) => x.hub_id !== h.id);
           Object.assign(h, { center_id: null, name: '' });
         } else if (name === 'sim_hub_report') {
           const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
@@ -247,11 +249,21 @@
             if (x.center_id !== h.center_id) x.elder_id = null;
             Object.assign(x, { center_id: h.center_id, hub_id: h.id, slot: y.slot, attached: true, last_seen: nowIso() });
           }
+        } else if (name === 'assign_slot') {
+          const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
+          if (!h) err('권한이 없어요');
+          if (!(a.p_slot >= 1 && a.p_slot <= (h.slots || 30))) err('칸 번호가 맞지 않아요');
+          const v = `${h.serial}-${String(a.p_slot).padStart(2, '0')}`;
+          db.modules = db.modules.filter((x) => x.uid !== v && (!a.p_elder || x.elder_id !== a.p_elder));
+          if (a.p_elder) {
+            if (elderCenter(a.p_elder) !== myCenter()) err('권한이 없어요');
+            db.modules.push({ uid: v, center_id: h.center_id, hub_id: h.id, slot: a.p_slot, elder_id: a.p_elder, attached: true, last_seen: nowIso(), created_at: nowIso() });
+          }
         } else if (name === 'sim_dispense') {
           const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
           if (!h) err('권한이 없어요');
           const x = db.modules.find((z) => z.uid === a.p_uid && z.hub_id === h.id && z.attached);
-          if (!x?.elder_id) err('어르신이 연결되지 않은 카트리지예요');
+          if (!x?.elder_id) err('어르신이 지정되지 않은 칸이에요');
           const now = new Date(), d = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
           const ok = db.meds.filter((md) => md.elder_id === x.elder_id && md.active && (md.form || 'pouch') === 'pouch' && md.start_date <= d && (!md.end_date || md.end_date >= d)
             && md.days.includes(String(now.getDay())) && !db.dose_logs.some((l) => l.med_id === md.id && l.date === d));
@@ -342,6 +354,7 @@
       }
     }
     const R = [{ photo: '', id: uid(), center_id: C, elder_id: E[0].id, guardian_id: fam.id, guardian_name: fam.name, kind: 'change', content: '어제 병원에서 혈압약 용량이 바뀌었어요. 새 약봉투는 다음 주 월요일부터 가방에 넣어 보낼게요.', status: 'pending', reply: '', handled_by_name: '', handled_at: null, created_at: new Date(Date.now() - 3 * 3600e3).toISOString() }];
+    const H = HUBS.map(([serial], i) => ({ id: uid(), serial, center_id: i ? null : C, name: i ? '' : '1층 관리실', slots: 30, last_seen: i ? null : new Date().toISOString(), created_at: start.toISOString() }));
     return {
       centers: [{ id: C, name: '햇살 주야간보호센터', org_no: '11111000001', kind: 'day', code: 'HAES24', created_at: start.toISOString() }],
       activation_codes: ['BOKYAK-DEMO-01', 'BOKYAK-DEMO-02', 'BOKYAK-DEMO-03', 'BOKYAK-DEMO-04', 'BOKYAK-DEMO-05'].map((code) => ({ code, used_by: null, used_at: null })),
@@ -350,9 +363,9 @@
       elders: E,
       guardian_links: [{ guardian_id: fam.id, elder_id: E[0].id, guardian_name: fam.name, relation: '딸', created_at: start.toISOString() }],
       meds: M, dose_logs: L, requests: R, photos: {},
-      hubs: HUBS.map(([serial]) => ({ id: uid(), serial, center_id: null, name: '', slots: 8, last_seen: null, created_at: start.toISOString() })),
+      hubs: H,
       hub_secrets: HUBS.map(([serial, secret]) => ({ serial, secret })),
-      modules: [],
+      modules: E.slice(0, 4).map((e, i) => ({ uid: `${H[0].serial}-${String(i + 1).padStart(2, '0')}`, center_id: C, hub_id: H[0].id, slot: i + 1, elder_id: e.id, attached: true, last_seen: start.toISOString(), created_at: start.toISOString() })),
     };
   }
 
@@ -414,6 +427,7 @@
     logDose: wrap((row) => db.insert('dose_logs', row)),
     // 배출됨 → 복용 완료/일부/거부로 바꾸기 (배출 시각은 그대로)
     confirmDose: wrap((id, patch) => db.update('dose_logs', { id }, patch)),
+    assignSlot: wrap((hubId, slot, elderId) => db.rpc('assign_slot', { p_hub: hubId, p_slot: slot, p_elder: elderId || null })),
     simDispense: wrap((hubId, moduleUid) => db.rpc('sim_dispense', { p_hub: hubId, p_uid: moduleUid })),
     undoDose: wrap((id) => db.remove('dose_logs', { id })),
     addRequest: wrap((row) => db.insert('requests', row)),

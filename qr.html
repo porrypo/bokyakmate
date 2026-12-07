@@ -13,16 +13,14 @@
 </style></head>
 <body>
 <h1>복약메이트 시연용 기기 QR</h1>
-<p>인쇄해서 잘라 쓰세요. 본체 QR은 앱 → 설정 → 기기 관리 → QR 찍기로 등록하고, 카트리지 QR은 찍으면 어르신을 고를 수 있어요.</p>
+<p>인쇄해서 잘라 쓰세요. 앱 → 디스펜서 → + 기기 등록 → 카메라로 QR 찍기로 등록해요. 30칸 디스펜서 한 대에 QR 하나예요.</p>
 <button onclick="print()" style="margin-top:10px">인쇄</button>
-<h2>본체 (센터에 한 대)</h2><div class="grid" id="hubs"></div>
-<h2>카트리지 (어르신 한 분당 하나)</h2><div class="grid" id="mods"></div>
+<h2>30칸 디스펜서</h2><div class="grid" id="hubs"></div>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script>
   const HUBS = [['BM-HUB-0001', '2841'], ['BM-HUB-0002', '5937'], ['BM-HUB-0003', '1406'], ['BM-HUB-0004', '7720'], ['BM-HUB-0005', '3358']];
   const img = (text) => { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createDataURL(6, 2); };
   const tag = (text, title, sub) => `<div class="tag"><img src="${img(text)}" alt=""><b>${title}</b>${sub}</div>`;
   document.getElementById('hubs').innerHTML = HUBS.map(([s, p]) => tag(`BOKYAK-HUB:${s}:${p}`, s, `PIN ${p}`)).join('');
-  document.getElementById('mods').innerHTML = Array.from({ length: 8 }, (_, i) => { const u = 'BM-M-' + String(i + 1).padStart(4, '0'); return tag('BOKYAK-MOD:' + u, u, '카트리지'); }).join('');
 </script>
 </body></html>
