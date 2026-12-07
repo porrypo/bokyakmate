@@ -76,9 +76,9 @@
     for (let d = from; d <= end; d = addDays(d, 1)) {
       for (const m of dueOn(d, elderId)) {
         const s = stateOf(m, d).s;
-        if (s === 'todo') continue;
+        if (s === 'todo' || (s === 'dispensed' && d === today())) continue;
         r.due++;
-        if (s === 'given') r.given++; else if (s === 'partial') r.partial++; else if (s === 'refused') r.refused++; else if (s === 'held') r.held++; else r.missed++;
+        if (s === 'given') r.given++; else if (s === 'partial') r.partial++; else if (s === 'dispensed') r.missed++; else if (s === 'refused') r.refused++; else if (s === 'held') r.held++; else r.missed++;
       }
     }
     const base = r.due - r.held;
@@ -110,6 +110,7 @@
     } catch (e) { if (!quiet) toast(e.message); }
     render();
     checkNewLogs();
+    checkDispensed();
   }
   async function run(fn, okMsg) {
     try { await fn(); if (okMsg) toast(okMsg); }
@@ -137,7 +138,7 @@
     refresh: '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
   };
   const STATUS = {
-    given: ['복용 완료', 'ok'], partial: ['일부 복용', 'mid'], refused: ['거부', 'bad'], held: ['보류', 'mid'], late: ['시간 지남', 'bad'], todo: ['예정', 'none'], missed: ['기록 없음', 'bad'],
+    dispensed: ['복용 확인 대기', 'mid'], given: ['복용 완료', 'ok'], partial: ['일부 복용', 'mid'], refused: ['거부', 'bad'], held: ['보류', 'mid'], late: ['시간 지남', 'bad'], todo: ['예정', 'none'], missed: ['기록 없음', 'bad'],
   };
   // 약 종류: 약포지만 디스펜서에 넣고, 나머지는 앱으로만 관리
   const FORM = { pouch: '약포지', liquid: '물약', bottle: '통에 든 약', etc: '기타' };
@@ -145,6 +146,7 @@
   const formTag = (m) => `<span class="ftag f-${m.form || 'pouch'}">${FORM[m.form || 'pouch']}</span>`;
   const camIcon = '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
   const photoBtn = (path, label = '사진') => (path ? `<button type="button" class="photo-chip" data-action="photo-view" data-path="${esc(path)}">${camIcon}${label}</button>` : '');
+  const outAt = (log) => (log?.dispensed_at ? `배출 ${fmtTime(log.dispensed_at)}` : '');
   const careWord = (c) => (c?.kind === 'visit' ? '방문' : '센터');
   const KIND_C = { day: '주야간보호', visit: '방문요양' };
   const KIND = { change: '약 변경', add: '약 추가', stop: '약 중단', etc: '기타' };
@@ -280,8 +282,8 @@
     const scope = st.scope || (myCenter()?.kind === 'visit' && mineIds.size ? 'mine' : 'all');
     const items = dueOn(d).filter((m) => scope === 'all' || mineIds.has(m.elder_id)).map((m) => ({ m, e: elderById(m.elder_id), ...stateOf(m, d) }));
     const n = (f) => items.filter(f).length;
-    const done = n((x) => x.log), late = n((x) => x.s === 'late' || x.s === 'missed');
-    const shown = st.filter === 'left' ? items.filter((x) => !x.log) : items;
+    const done = n((x) => x.log && x.s !== 'dispensed'), late = n((x) => x.s === 'late' || x.s === 'missed'), waiting = n((x) => x.s === 'dispensed');
+    const shown = st.filter === 'left' ? items.filter((x) => !x.log || x.s === 'dispensed') : items;
     const groups = new Map();
     shown.forEach((x) => { if (!groups.has(x.m.time)) groups.set(x.m.time, []); groups.get(x.m.time).push(x); });
     const c = myCenter();
@@ -303,6 +305,7 @@
       </div>
       <div class="progress"><div style="width:${items.length ? Math.round((done / items.length) * 100) : 0}%"></div></div>
       ${d === t && newMods().length ? `<button class="card notice" data-action="open-devices"><span class="dot-live"></span><span class="grow">새 디스펜서 카트리지 ${newMods().length}개가 붙었어요. 어느 어르신 것인지 골라주세요</span><span class="chev">›</span></button>` : ''}
+      ${waiting ? `<div class="alert wait">약포지가 배출됐는데 아직 복용 확인을 안 한 약 <b>${waiting}건</b>이 있어요. 어르신께 드리고 복용 완료를 눌러주세요</div>` : ''}
       ${late ? `<div class="alert">⚠️ ${d < t ? '기록이 빠진 약' : '시간이 지났는데 아직 안 드린 약'} <b>${late}건</b>이 있어요</div>` : ''}
       <div class="seg mini">
         <button class="${st.filter === 'all' ? 'on' : ''}" data-action="filter" data-f="all">전체</button>
@@ -325,10 +328,12 @@
       <button class="grow dose-main" data-action="open-elder" data-id="${e.id}">
         <div class="name">${esc(e.name)} <span class="muted small">${esc(e.grade)}</span></div>
         <div class="sub">${formTag(m)} ${esc(m.name)}${m.dose ? ' · ' + esc(m.dose) : ''}${m.note ? ' · ' + esc(m.note) : ''}</div>
-        ${log ? `<div class="who">${pill(s)} ${fmtTime(log.given_at)} · ${esc(log.given_by_name)}${log.note ? ' · ' + esc(log.note) : ''}${log.photo ? ' · 사진' : ''}</div>`
+        ${s === 'dispensed' ? `<div class="who">${pill(s)} ${outAt(log)} · 디스펜서에서 나옴</div>`
+          : log ? `<div class="who">${pill(s)} ${log.dispensed_at ? outAt(log) + ' → ' : ''}${fmtTime(log.given_at)} ${esc(log.given_by_name)} 확인${log.note ? ' · ' + esc(log.note) : ''}${log.photo ? ' · 사진' : ''}</div>`
           : s === 'late' || s === 'missed' ? `<div class="who">${pill(s)}</div>` : ''}
       </button>
-      ${log ? `<button class="icon-btn sm" data-action="dose-more" data-med="${m.id}" aria-label="기록 수정">${I.more}</button>`
+      ${s === 'dispensed' && canAct ? `<button class="btn give" data-action="give" data-med="${m.id}">복용 완료</button><button class="icon-btn sm" data-action="dose-more" data-med="${m.id}" aria-label="일부 복용·거부·사진">${I.more}</button>`
+        : log ? `<button class="icon-btn sm" data-action="dose-more" data-med="${m.id}" aria-label="기록 수정">${I.more}</button>`
         : canAct ? `<button class="btn give" data-action="give" data-med="${m.id}">완료</button><button class="icon-btn sm" data-action="dose-more" data-med="${m.id}" aria-label="사진·일부 복용·거부">${I.more}</button>`
         : '<span class="muted small">예정</span>'}
     </div>`;
@@ -443,7 +448,7 @@
       const d = `${ym}-${pad(day)}`, due = dueOn(d, id);
       let cls = 'none';
       if (due.length && d <= t) {
-        const ss = due.map((m) => stateOf(m, d).s);
+        const ss = due.map((m) => { const x = stateOf(m, d).s; return x === 'dispensed' ? (d === t ? 'todo' : 'missed') : x; });
         const active = ss.filter((x) => x !== 'held' && x !== 'todo');
         cls = !active.length ? (ss.includes('todo') ? 'wait' : 'held') : active.every((x) => x === 'given') ? 'ok' : active.some((x) => x === 'given') ? 'mid' : 'bad';
         if (d === t && ss.includes('todo') && cls === 'ok') cls = 'wait';
@@ -569,13 +574,13 @@
       if ((m.form || 'pouch') !== 'pouch') return false; const [hh, mm] = m.time.split(':').map(Number); return !logOf(m.id, t) && hh * 60 + mm <= nowM + 30; });
     return `${topbar('가상 디스펜서', { back: true })}
     <main class="page">
-      <p class="page-sub">${esc(h.name)} (${esc(h.serial)}). 아래 카트리지를 누르면 본체 옆 다음 자리에 붙고, 붙은 카트리지를 누르면 떨어져요. 본체 하나에 ${MAX_SLOTS}개까지 붙일 수 있어요. 진짜 기기 없이 연결 과정을 보여주는 화면이에요.</p>
+      <p class="page-sub">${esc(h.name)} (${esc(h.serial)}). 아래 카트리지 상자에서 누르면 본체 옆 다음 자리에 붙고, 붙은 카트리지를 누르면 약포지가 배출돼요. 떼기를 누르면 떨어져요. 본체 하나에 ${MAX_SLOTS}개까지 붙일 수 있어요. 진짜 기기 없이 연결 과정을 보여주는 화면이에요.</p>
       <div class="rack">${Array.from({ length: slotCount(h) }, (_, i) => {
         const x = on.find((y) => y.slot === i + 1), e = x && elderById(x.elder_id);
-        return x ? `<button class="rack-mod ${e ? '' : 'new'}" data-action="sim-out" data-uid="${esc(x.uid)}"><span class="led ${lit(x) ? 'on' : ''}"></span><span class="roll"></span><b>${e ? esc(e.name) : '?'}</b><span class="muted">${esc(x.uid.slice(-4))}</span></button>`
+        return x ? `<div class="rack-slot"><button class="rack-mod ${e ? '' : 'new'}" data-action="sim-out-pouch" data-hub="${h.id}" data-uid="${esc(x.uid)}" aria-label="${e ? esc(e.name) + ' 약포지 배출' : '연결 필요'}"><span class="led ${lit(x) ? 'on' : ''}"></span><span class="roll"></span><b>${e ? esc(e.name) : '?'}</b><span class="muted">${esc(x.uid.slice(-4))}</span></button><button class="link small" data-action="sim-out" data-uid="${esc(x.uid)}">떼기</button></div>`
           : `<div class="rack-empty"><span>${i + 1}</span></div>`;
       }).join('')}</div>
-      <div class="legend-row"><span class="led on"></span> 지금 꺼낼 약포지가 남은 어르신 카트리지</div>
+      <div class="legend-row"><span class="led on"></span> 불 켜진 카트리지를 누르면 약포지가 배출돼요 → 오늘 복약에서 직원이 복용 완료를 눌러요</div>
       <h3 class="section-title">카트리지 상자 (아직 안 붙인 카트리지)</h3>
       <div class="chips wrap">${pool.map((u) => `<button class="chipbtn" data-action="sim-in" data-hub="${h.id}" data-uid="${u}">${u}</button>`).join('') || '<span class="muted">카트리지를 다 꽂았어요</span>'}</div>
     </main>`;
@@ -615,11 +620,13 @@
     const c = D().centers.find((x) => x.id === e.center_id);
     const items = dueOn(t, e.id).map((m) => ({ m, ...stateOf(m, t) }));
     const done = items.filter((x) => x.s === 'given' || x.s === 'partial').length;
+    const outN = items.filter((x) => x.s === 'dispensed').length;
     const bad = items.filter((x) => x.s === 'refused' || x.s === 'partial').length;
     const cw = careWord(c);
     const msg = !items.length ? `오늘은 ${cw}에서 챙길 약이 없어요`
       : done === items.length && !bad ? `오늘 ${cw} 약을 모두 드셨어요`
       : bad ? '다 드시지 못한 약이 있어요. 아래 사유를 확인해주세요'
+      : outN ? '약이 준비됐고 직원이 복용을 확인하고 있어요'
       : `${cw}에서 시간에 맞춰 챙겨드리고 있어요`;
     return `${topbar('오늘')}
     ${elderSwitch()}
@@ -633,9 +640,9 @@
       ${items.length ? `<h3 class="section-title">${cw} 복약</h3><div class="card list">${items.map((x) => `<div class="tl ${x.s}">
         <div class="tl-time">${x.m.time}</div>
         <div class="grow"><div class="name">${esc(x.m.name)} <span class="muted small">${esc(x.m.dose)}</span></div>
-        <div class="sub wrap">${x.log ? `${fmtTime(x.log.given_at)} · ${esc(x.log.given_by_name)} 선생님${x.log.note ? ' · ' + esc(x.log.note) : ''}` : x.s === 'late' ? '아직 기록 전이에요' : `${slotName(x.m.time)} ${x.m.time}에 드릴 예정`}</div>
+        <div class="sub wrap">${x.s === 'dispensed' ? `${outAt(x.log)} 약포지 배출 · 직원이 복용 확인 중` : x.log ? `${fmtTime(x.log.given_at)} · ${esc(x.log.given_by_name)} 선생님 확인${x.log.dispensed_at ? ' · ' + outAt(x.log) : ''}${x.log.note ? ' · ' + esc(x.log.note) : ''}` : x.s === 'late' ? '아직 기록 전이에요' : `${slotName(x.m.time)} ${x.m.time}에 드릴 예정`}</div>
         ${x.log?.photo ? photoBtn(x.log.photo, '복용 사진') : ''}</div>
-        ${x.s === 'late' || x.s === 'todo' ? '<span class="st none">기록 전</span>' : pill(x.s)}
+        ${x.s === 'late' || x.s === 'todo' ? '<span class="st none">기록 전</span>' : x.s === 'dispensed' ? '<span class="st mid">확인 중</span>' : pill(x.s)}
       </div>`).join('')}</div>` : ''}
       <p class="hint">직원이 복용을 확인하면 바로 여기에 기록돼요. ${notifyHint()}</p>
     </main>`;
@@ -717,15 +724,16 @@
       </form>`;
     } else if (m.type === 'dose') {
       const med = medById(m.medId), e = elderById(med.elder_id), log = logOf(med.id, m.date);
-      const cur = m.pick || log?.status || 'given';
+      const cur = m.pick || (log && log.status !== 'dispensed' ? log.status : 'given');
       inner = `<h2>${esc(e.name)} · ${esc(med.name)}</h2><p class="page-sub">${fmtDate(m.date)} ${med.time} · ${esc(med.dose)}</p>
-      ${log ? `<div class="card soft">현재 기록: ${pill(log.status)} ${fmtTime(log.given_at)} · ${esc(log.given_by_name)}${log.note ? ' · ' + esc(log.note) : ''}</div>` : ''}
+      ${log?.status === 'dispensed' ? `<div class="card soft">${outAt(log)}에 디스펜서에서 약포지가 나왔어요. 어르신께 드린 뒤 결과를 골라주세요</div>` : ''}
+      ${log && log.status !== 'dispensed' ? `<div class="card soft">현재 기록: ${pill(log.status)} ${fmtTime(log.given_at)} · ${esc(log.given_by_name)}${log.note ? ' · ' + esc(log.note) : ''}</div>` : ''}
       <form data-form="dose" class="fields">
         <div class="seg four">${['given', 'partial', 'refused', 'held'].map((s) => `<button type="button" class="${cur === s ? 'on' : ''}" data-action="dose-pick" data-s="${s}">${STATUS[s][0]}</button>`).join('')}</div>
         <label class="field"><span>사유·메모 ${cur === 'given' ? '(선택)' : '(보호자에게 보여요)'}</span>
           <input name="note" value="${esc(m.note ?? log?.note ?? '')}" maxlength="100" placeholder="${cur === 'refused' ? '예: 드시기 싫다고 하심' : cur === 'held' ? '예: 결석, 병원 진료로 조퇴' : cur === 'partial' ? '예: 반 정도 드심' : '예: 물과 함께 천천히 드심'}"></label>
         ${photoField('복용 확인 사진 (선택, 보호자에게 보여요)', log?.photo)}
-        <button class="btn primary big full">${log ? '기록 수정' : '기록하기'}</button>
+        <button class="btn primary big full">${log?.status === 'dispensed' ? '복용 확인 기록' : log ? '기록 수정' : '기록하기'}</button>
         ${log ? `<button type="button" class="btn danger-ghost full" data-action="undo" data-id="${log.id}">기록 지우기 (안 드린 상태로)</button>` : ''}
       </form>`;
     } else if (m.type === 'req') {
@@ -942,12 +950,25 @@
     notify(`${first.time} 복약 시간이에요`, body);
     toast(`${first.time} 복약 시간 · ${body}`);
   }
+  let outSeen = null;
+  function checkDispensed() {
+    if (!st.me || st.me.role !== 'center' || !st.data) return;
+    const t = today();
+    const now = [...st.logs.values()].filter((l) => l.date === t && l.status === 'dispensed');
+    const fresh = outSeen ? now.filter((l) => !outSeen.has(l.id)) : [];
+    outSeen = new Set(now.map((l) => l.id));
+    if (!fresh.length) return;
+    const l = fresh[0], m = medById(l.med_id), e = elderById(l.elder_id);
+    const body = `${e?.name} 어르신 ${m?.name}${fresh.length > 1 ? ` 외 ${fresh.length - 1}건` : ''} · 드리고 복용 완료를 눌러주세요`;
+    notify('약포지가 배출됐어요', body);
+    toast(`약포지 배출 · ${body}`);
+  }
   function checkNewLogs() {
     if (!st.me || st.me.role !== 'guardian') return;
     const key = 'bokyak_seen_' + st.me.id;
     let seen; try { seen = JSON.parse(localStorage.getItem(key) || 'null'); } catch { seen = null; }
     const t = today();
-    const logs = [...st.logs.values()].filter((l) => l.date === t);
+    const logs = [...st.logs.values()].filter((l) => l.date === t && l.status !== 'dispensed');
     const fresh = seen ? logs.filter((l) => !seen.includes(l.id + l.status)) : [];
     try { localStorage.setItem(key, JSON.stringify(logs.map((l) => l.id + l.status))); } catch {}
     fresh.slice(0, 3).forEach((l) => {
@@ -1107,6 +1128,14 @@
       else if (x) toast(`${elderById(x.elder_id)?.name} 어르신 카트리지가 ${slot}번 자리에 다시 붙었어요`);
       return false;
     },
+    async 'sim-out-pouch'(b) {
+      const x = mods().find((y) => y.uid === b.dataset.uid);
+      if (!x?.elder_id) { st.modal = { type: 'mod', uid: b.dataset.uid }; return; }
+      let slot = '';
+      await run(async () => { slot = await API.simDispense(b.dataset.hub, x.uid); });
+      if (slot) { toast(`${elderById(x.elder_id)?.name} 어르신 ${slot} 약포지가 나왔어요. 드리고 복용 완료를 눌러주세요`); }
+      return false;
+    },
     async 'sim-out'(b) {
       const x = mods().find((y) => y.uid === b.dataset.uid);
       const on = mods().filter((y) => y.attached && y.hub_id === x.hub_id && y.uid !== x.uid);
@@ -1127,7 +1156,8 @@
     async give(b) {
       const medId = b.dataset.med;
       b.disabled = true;
-      await run(() => API.logDose({ med_id: medId, date: st.date, status: 'given', note: '', photo: '' }));
+      const log = logOf(medId, st.date);
+      await run(() => (log ? API.confirmDose(log.id, { status: 'given' }) : API.logDose({ med_id: medId, date: st.date, status: 'given', note: '', photo: '' })), log ? '복용 완료로 기록했어요' : '');
     },
     async undo(b) { if (!confirm('이 기록을 지울까요?')) return false; st.modal = null; await run(() => API.undoDose(b.dataset.id), '기록을 지웠어요'); },
     async 'new-code'(b) { if (!confirm('새 코드를 만들면 예전 코드로는 연결할 수 없어요. 이미 연결된 보호자는 그대로예요.')) return false; await run(() => API.newInviteCode(b.dataset.id), '새 연결 코드를 만들었어요'); },
@@ -1194,8 +1224,8 @@
       st.modal = null;
       await run(async () => {
         const photo = blob ? await API.uploadPhoto(st.me.center_id, medById(medId).elder_id, blob) : (log?.photo || '');
-        if (log) await API.undoDose(log.id);
-        await API.logDose({ med_id: medId, date, status, note, photo });
+        if (log) await API.confirmDose(log.id, { status, note, photo });
+        else await API.logDose({ med_id: medId, date, status, note, photo });
       }, '기록했어요');
     },
     async req(f) {

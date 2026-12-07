@@ -121,7 +121,10 @@
       if (table === 'dose_logs') {
         const med = load().meds.find((x) => x.id === row.med_id);
         if (med) { row.elder_id = med.elder_id; row.center_id = med.center_id; }
-        row.given_by = m.id; row.given_by_name = m.name; row.given_at = nowIso();
+        if (row.status === 'dispensed') { row.given_by = null; row.given_by_name = '디스펜서'; }
+        else { row.given_by = m?.id || null; row.given_by_name = m?.name || ''; }
+        row.given_at = nowIso();
+        if (isInsert) row.dispensed_at = row.status === 'dispensed' ? nowIso() : null;
       }
       if (table === 'requests') {
         if (isInsert) {
@@ -244,6 +247,19 @@
             if (x.center_id !== h.center_id) x.elder_id = null;
             Object.assign(x, { center_id: h.center_id, hub_id: h.id, slot: y.slot, attached: true, last_seen: nowIso() });
           }
+        } else if (name === 'sim_dispense') {
+          const h = db.hubs.find((x) => x.id === a.p_hub && x.center_id === myCenter());
+          if (!h) err('권한이 없어요');
+          const x = db.modules.find((z) => z.uid === a.p_uid && z.hub_id === h.id && z.attached);
+          if (!x?.elder_id) err('어르신이 연결되지 않은 카트리지예요');
+          const now = new Date(), d = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+          const ok = db.meds.filter((md) => md.elder_id === x.elder_id && md.active && (md.form || 'pouch') === 'pouch' && md.start_date <= d && (!md.end_date || md.end_date >= d)
+            && md.days.includes(String(now.getDay())) && !db.dose_logs.some((l) => l.med_id === md.id && l.date === d));
+          if (!ok.length) err('지금 배출할 약포지가 없어요');
+          const slot = ok.map((md) => md.time).sort()[0];
+          for (const md of ok.filter((y) => y.time === slot)) db.dose_logs.push(fill('dose_logs', { id: uid(), med_id: md.id, date: d, status: 'dispensed', note: '', photo: '' }, true));
+          save();
+          return slot;
         } else if (name === 'assign_module') {
           if (!myCenter()) err('센터 직원만 할 수 있어요');
           const v = (a.p_uid || '').trim().toUpperCase();
@@ -396,6 +412,9 @@
     updateMed: wrap((id, patch) => db.update('meds', { id }, patch)),
     deleteMed: wrap((id) => db.remove('meds', { id })),
     logDose: wrap((row) => db.insert('dose_logs', row)),
+    // 배출됨 → 복용 완료/일부/거부로 바꾸기 (배출 시각은 그대로)
+    confirmDose: wrap((id, patch) => db.update('dose_logs', { id }, patch)),
+    simDispense: wrap((hubId, moduleUid) => db.rpc('sim_dispense', { p_hub: hubId, p_uid: moduleUid })),
     undoDose: wrap((id) => db.remove('dose_logs', { id })),
     addRequest: wrap((row) => db.insert('requests', row)),
     handleRequest: wrap((id, patch) => db.update('requests', { id }, patch)),
